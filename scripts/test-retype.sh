@@ -33,6 +33,7 @@ echo "$applied_log"
 use=$(cat Fix/Use.lean)
 left=$(cat Fix/Left.lean)
 down=$(cat Fix/Down.lean)
+index=$(cat Fix/Index.lean)
 
 fail=0
 check() {
@@ -68,5 +69,10 @@ check "$left" 'def fine (n : USize) : Vec := mk n'
 check "$preview" 'Fix/Left.lean: judging the 3 retypes one at a time'
 check "$left" 'def field : Old := { size := usz }'
 check "$down" 'def down (j : USize) : Vec := single j'
+check "$preview" 'Fix/Index.lean:7:58: `i` meets USize only beside another USize operand of GT.gt; not retyped'
+check "$index" 'def index (n : USize) (xs : List Nat) (h : ∀ i : Nat, n > i → i < xs.length)'
+check "$index" 'def pair (n : USize) (s : String)'
+check "$index" 'def bump (n : USize) : USize := n + 1'
+check "$index" 'variable {e : USize}'
 
 if [ "$fail" = 0 ]; then echo "test-retype: PASS"; else echo "test-retype: FAIL"; exit 1; fi

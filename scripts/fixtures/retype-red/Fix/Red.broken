@@ -1,0 +1,6 @@
+import Fix.Base
+
+/-! The red version: its `.olean` on disk is the green one's, so an importer elaborated now would be
+judged against declarations the source no longer has. -/
+
+def red : Nat := "not a number"

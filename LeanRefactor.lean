@@ -3280,6 +3280,47 @@ private structure Site where
   ti : Elab.TermInfo
   x : Expr
   parent? : Option Expr
+  /-- The function whose type argument, already fixed by another operand, is the only thing making the
+      site's expected type the target (`n > i`, `a = b`): see `sharedTypeHead?`. -/
+  shared? : Option Name := none
+
+/-- Whether `a`'s type is its own, not the type argument it was elaborated at: a variable or a `v.count`
+    has one, a literal `@OfNat.ofNat α 1 _` (result type `α`) has not, and `n + 1` has `n`'s. -/
+private partial def fixesType (marker : Name) (a : Expr) : MetaM Bool := do
+  unless a.isApp do return true
+  let args := a.getAppArgs
+  Meta.forallBoundedTelescope (← Meta.inferType a.getAppFn) args.size fun xs r => do
+    let opens (d : Expr) := d.hasAnyFVar fun v => xs.any (· == .fvar v)
+    unless opens r do return true
+    for k in [:min xs.size args.size] do
+      let b := args[k]!
+      if b.hasLooseBVars || b.getAppFn.isConstOf marker then continue
+      if (← xs[k]!.fvarId!.getBinderInfo).isExplicit && opens (← Meta.inferType xs[k]!) then
+        if ← fixesType marker b then return true
+    return false
+
+/-- The head of the application in `p` passing `marker x` to a parameter whose type is a type argument
+    (`α` of `LT.lt`, `HAdd.hAdd`, `Eq`) that another explicit operand of type `target` already fixes.
+    There the expected type is the unifier's pick between two operands, not a parameter of that type:
+    `n > i` with `n : USize` asks nothing of the list index `i`.  A parameter whose type is closed
+    (`mk : USize → Vec`), or a type argument no other operand fixes (`(n, s) : USize × String`), is real. -/
+private def sharedTypeHead? (marker : Name) (p x target : Expr) : MetaM (Option Name) := do
+  let isSite (a : Expr) := a.isAppOfArity marker 1 && a.appArg! == x
+  let some app := p.find? fun e => e.isApp && e.getAppArgs.any isSite | return none
+  let args := app.getAppArgs
+  let some j := args.findIdx? isSite | return none
+  Meta.forallBoundedTelescope (← Meta.inferType app.getAppFn) args.size fun xs _ => do
+    let opens (d : Expr) := d.hasAnyFVar fun v => xs.any (· == .fvar v)
+    let some xj := xs[j]? | return none
+    let dj ← Meta.inferType xj
+    unless opens dj do return none
+    for k in [:min xs.size args.size] do
+      let a := args[k]!
+      if k == j || a.hasLooseBVars || a.getAppFn.isConstOf marker then continue
+      unless (← xs[k]!.fvarId!.getBinderInfo).isExplicit && opens (← Meta.inferType xs[k]!) do continue
+      if (← fixesType marker a) && (← Meta.withNewMCtxDepth (Meta.isDefEq (← Meta.inferType a) target)) then
+        return some (app.getAppFn.constName?.getD `fun)
+    return none
 
 /-- Every site of the markers in an elaborated file, and how many sit in an expansion with no range. -/
 private def conversionSites (path : String) (fileMap : FileMap) (frontend : Elab.Frontend.State)
@@ -3310,15 +3351,23 @@ private def conversionSites (path : String) (fileMap : FileMap) (frontend : Elab
               let ty ← Meta.inferType x
               let ex ← instantiateMVars expected
               pure ((← Meta.isDefEq ty types[k]!.1) && (← Meta.isDefEq ex types[k]!.2) && !(← Meta.isDefEq ty ex))
-          catch e => IO.println s!"{at_ ti.stx}: not judged, its type does not infer: {e}"; pure #[]
+          -- A term nobody can type (a section variable outside the context it was recorded in) is no
+          -- site to pass over: the run stops on it, naming it.
+          catch e => throw <| IO.userError s!"{at_ ti.stx}: `{ti.stx.prettyPrint}`: its type does not infer, so \
+            whether it meets {", ".intercalate (cs.map (·.dst)).toList} cannot be judged: {e}"
     if found.isEmpty then continue
     -- Faithful only when the node's syntax IS the source's at that range: an expansion can carry the
     -- range of the notation it came from (`SEVEN` elaborating its expansion `seven`).
     let source? := ownRange? index ti.stx
     for k in found do
+      let shared? ← match parent? with
+        | some j => try ci.runMetaM ti.lctx (sharedTypeHead? markers[k]! exprs[j]! x types[k]!.2)
+          catch e => throw <| IO.userError s!"{at_ ti.stx}: `{ti.stx.prettyPrint}`: the parameter it meets \
+            {cs[k]!.dst} at does not infer: {e}"
+        | none => pure none
       match source? with
       | some r => unless sites.any (fun s => s.k == k && s.r == r) do
-          sites := sites.push { k, r, ti, x, parent? := parent?.map (exprs[·]!) }
+          sites := sites.push { k, r, ti, x, parent? := parent?.map (exprs[·]!), shared? }
       | none =>
         IO.println s!"{at_ ti.stx}: a {cs[k]!.src} → {cs[k]!.dst} site in a macro or notation expansion, \
           with no source range of its own; not rewritten"
@@ -3363,7 +3412,11 @@ private def coerceStage (path stagePath : String) (cs : Array Coercion) : IO UIn
   let markers := (Array.range cs.size).map (Name.mkSimple ∘ coerceMarker)
   let (types, dots) ← IO.ofExcept <| (markerShapes env markers).mapError (s!"{path}: " ++ ·)
   let (all, unplaced) ← conversionSites path fileMap frontend cs markers types
-  let sites := all.map fun s => (s.k, s.r)
+  for s in all do if let some f := s.shared? then
+    IO.println s!"{path}:{(fileMap.toPosition s.r.start).line}: `{String.Pos.Raw.extract source s.r.start s.r.stop}` \
+      meets {cs[s.k]!.dst} only beside another {cs[s.k]!.dst} operand of {f}; which side converts is no \
+      parameter's decision, not rewritten"
+  let sites := all.filterMap fun s => if s.shared?.isSome then none else some (s.k, s.r)
   -- One range wanting two conversions is ambiguous: neither is written.
   let ambiguous := sites.filter fun (k, r) => sites.any fun (k', r') => r' == r && k' != k
   for (k, r) in ambiguous do
@@ -3390,12 +3443,16 @@ private def coerceGlob (stage pattern : String) (args : Array String) (apply : B
   if files.isEmpty then return 1
   let mods ← files.mapM fun p => IO.ofExcept (moduleNameOfPath p)
   let mut imports : Array (Array Nat) := #[]
+  -- Each file's imports that lake builds (the toolchain's ship prebuilt and are no lake target).
+  let mut built : Array (Array Name) := #[]
+  let lib := (← findSysroot) / "lib" / "lean"
   for p in files do
     let (is, _, log) ← Elab.parseImports (← IO.FS.readFile p) p
     if log.hasErrors then
       for m in log.toList do IO.eprintln (← m.toString)
       return 1
     imports := imports.push (is.filterMap fun i => mods.findIdx? (· == i.module.toString))
+    built := built.push (← is.map (·.module) |>.filterM fun m => return !(← (modToFilePath lib m "olean").pathExists))
   let jobs ← scanJobs
   -- none: not staged yet; some true: its importers may be elaborated; some false: they may not.
   let mut settled : Array (Option Bool) := files.map fun _ => none
@@ -3409,6 +3466,20 @@ private def coerceGlob (stage pattern : String) (args : Array String) (apply : B
         settled := settled.set! i (some false)
     let ready := pending.filter fun i => settled[i]!.isNone && imports[i]!.all (settled[·]! == some true)
     if ready.isEmpty then break
+    -- A file is elaborated against its imports' `.olean`s, which say what the source says only when the
+    -- module builds: an importer of a red module would be edited against a stale or missing one.
+    let need := (ready.flatMap (built[·]!)).toList.eraseDups.toArray
+    unless need.isEmpty do
+      let b ← IO.Process.output { cmd := ← capPath, args := #["lake", "build"] ++ need.map toString }
+      if b.exitCode != 0 then
+        IO.eprint b.stdout; IO.eprint b.stderr
+        let red ← need.filterM fun m => return (← IO.Process.output
+          { cmd := ← capPath, args := #["lake", "build", m.toString] }).exitCode != 0
+        for i in ready do
+          for m in built[i]!.filter red.contains do IO.eprintln s!"{files[i]!}: imports {m}, which does not build"
+        IO.eprintln s!"stopped: {", ".intercalate (red.map toString).toList} does not build; fix it \
+          (`lake build {red.getD 0 need[0]!}`) before rerunning, no importer of it was edited"
+        return 1
     let outputs ← mapFilesParallel jobs (ready.map (files[·]!)) fun p =>
       spawnSelfStreaming (#[stage, p, stagePathFor p] ++ args)
     for (i, o) in ready.zip outputs do
@@ -3523,17 +3594,24 @@ private def retypePlan (path text src dst : String) (fileMap : FileMap) (env : E
   let textOf (r : Syntax.Range) := String.Pos.Raw.extract text r.start r.stop
   -- Each variable's binder name and the command whose elaboration bound it.
   let mut binders : Array (FVarId × Syntax.Range × Option Nat) := #[]
+  -- Each variable and a command that uses it other than at its binder.
+  let mut occurs : Std.HashSet (FVarId × Option Nat) := {}
   for t in fe.commandState.infoState.trees.toArray do
     let c := (firstPos t).bind fun p => cmdOf ⟨p, p⟩
     for (_, ti, _) in termNodes none none t #[] do
       if let (true, .fvar id, some r) := (ti.isBinder, ti.expr, ti.stx.getRange?) then
         binders := binders.push (id, r, c)
+      else if let .fvar id := ti.expr then occurs := occurs.insert (id, c)
   let mut reports : Array String := #[]
   let mut needs : Array Site := #[]
   let mut asked : Array (Syntax × Syntax × Array Syntax × Syntax × Bool) := #[]  -- binder, type, names, name, in `variable`
   let mut wanting : Array (Syntax.Range × Option Nat) := #[]
   let mut results : Array Syntax := #[]
   for s in sites do
+    if let (0, some f) := (s.k, s.shared?) then
+      reports := reports.push s!"{at_ s.r}: `{textOf s.r}` meets {dst} only beside another {dst} operand of {f}; \
+        not retyped, left for coerce or by hand"
+      continue
     let binder? : Option Syntax.Range := match s.x with
       | .fvar id => (binders.find? fun (b, _, _) => b == id).map fun (_, r, _) => r
       | _ => none
@@ -3570,7 +3648,10 @@ private def retypePlan (path text src dst : String) (fileMap : FileMap) (env : E
     match binderOf cmds[ci]! br with
     | .error why => reports := reports.push s!"{at_ s.r}: `{textOf s.r}`: {why}"
     | .ok (n, ty, names) =>
-      let some name := names.find? (·.getRange? == some br) | continue
+      let some name := names.find? (·.getRange? == some br)
+        | reports := reports.push s!"{at_ s.r}: `{textOf s.r}`: its binder `{textOf br}` is none of the names \
+            `{textOf (n.getRange?.getD br)}` writes; not retyped"
+          continue
       let isVar := cmds[ci]!.isOfKind ``Lean.Parser.Command.variable
       if isVar then wanting := wanting.push (br, cmdOf s.r)
       unless asked.any (fun (_, _, _, x, _) => x.getRange? == some br) do asked := asked.push (n, ty, names, name, isVar)
@@ -3580,7 +3661,9 @@ private def retypePlan (path text src dst : String) (fileMap : FileMap) (env : E
     let some br := name.getRange? | continue
     if isVar then
       let own := cmdOf br
-      let users := (binders.filter fun (_, r, c) => r == br && c != own).map (·.2.2) |>.toList.eraseDups
+      -- A command binding `x` without using it (`variable (x)` re-bracketing it, a `local notation`) wants nothing.
+      let users := (binders.filter fun (id, r, c) => r == br && c != own && occurs.contains (id, c)).map (·.2.2)
+        |>.toList.eraseDups
       let wants := (wanting.filter (·.1 == br)).map (·.2) |>.toList.eraseDups
       unless users.all wants.contains do
         reports := reports.push s!"{at_ br}: variable `{name.getId}` is wanted as {dst} by {wants.length} of the \

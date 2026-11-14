@@ -31,6 +31,7 @@ echo "$applied_log"
 use=$(cat Fix/Use.lean)
 other=$(cat Fix/Other.lean)
 down=$(cat Fix/Down.lean)
+index=$(cat Fix/Index.lean)
 
 fail=0
 check() {
@@ -53,5 +54,7 @@ check "$other" 'def notationArg : Vec := mk (SEVEN).toUSize'
 check "$other" 'def unrelated : Nat := "oops"'
 check "$other" 'def plain (n : Nat) : Vec := mk n.toUSize'
 check "$down" 'take (natArg n).count.toNat'
+check "$preview" 'Fix/Index.lean:6: `i` meets USize only beside another USize operand of GT.gt'
+check "$index" '∀ i : Nat, v.count > i → xs[i]? = some 0'
 
 if [ "$fail" = 0 ]; then echo "test-coerce: PASS"; else echo "test-coerce: FAIL"; exit 1; fi
