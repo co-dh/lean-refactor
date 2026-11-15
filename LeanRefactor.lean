@@ -1791,8 +1791,11 @@ private structure Cut where
   closing : String
   deriving Inhabited
 
-private def cutsFor (source : String) (commands : Array Syntax) (wanted : Array Name) :
-    Except String (Array Cut) := Id.run do
+/-- The cuts of `wanted`.  A declaration with no name of its own — an anonymous `instance` — has the
+    name Lean generated for it, which the elaborated environment records with its source position:
+    the command whose range holds that position is the one that declared it. -/
+private def cutsFor (source : String) (fileMap : FileMap) (env : Environment) (commands : Array Syntax)
+    (wanted : Array Name) : Except String (Array Cut) := Id.run do
   let text (cmd : Syntax) : String := match cmd.getRange? with
     | some r => String.Pos.Raw.extract source r.start r.stop
     | none => ""
@@ -1801,8 +1804,11 @@ private def cutsFor (source : String) (commands : Array Syntax) (wanted : Array 
   let mut frames : Array Frame := #[{ opener := "", closer := "" }]
   let mut cuts : Array Cut := #[]
   for cmd in commands do
-    if let some short := declIdName? cmd then
-      let full := state.1 ++ short
+    let generated := wanted.find? fun n => (declIdName? cmd).isNone && cmd.isOfKind ``Lean.Parser.Command.declaration &&
+      match cmd.getRange?, declRangeExt.find? env n with
+      | some r, some dr => r.start ≤ fileMap.ofPosition dr.range.pos && fileMap.ofPosition dr.range.pos < r.stop
+      | _, _ => false
+    if let some full := (declIdName? cmd).map (state.1 ++ ·) <|> generated then
       if wanted.contains full then
         let some range := cmd.getRange? | return .error s!"`{full}` has no source range"
         cuts := cuts.push { name := full, range := wholeLines source range, text := (text cmd).trimAscii.toString
@@ -1819,14 +1825,17 @@ private def cutsFor (source : String) (commands : Array Syntax) (wanted : Array 
   unless missing.isEmpty do return .error s!"no declaration named {missing.toList} in this file"
   return .ok cuts
 
-/-- The new module's text: the source's header, `public import` and `import all` of the source (public,
+/-- The new module's text: the source's header, `public import` and `import all` of the source when nothing in the
+    source needs the destination (else the source imports the destination and this would be a cycle;
+    public,
     because a public statement may not name a privately imported constant; Lean refuses the two
     combined as `public import all`), then the cuts in source order,
     consecutive cuts that share their scopes reopened once. -/
-private def destinationText (header sourceModule : String) (isModule : Bool) (siblings : Array String)
+private def destinationText (header sourceModule : String) (isModule importSource : Bool) (siblings : Array String)
     (cuts : Array Cut) : String := Id.run do
   let imp := if isModule then "public import" else "import"
-  let mut out := header.trimAsciiEnd.toString ++ "\n" ++ (if isModule then s!"public import {sourceModule}\nimport all {sourceModule}\n" else s!"import {sourceModule}\n") ++
+  let src := if !importSource then "" else if isModule then s!"public import {sourceModule}\nimport all {sourceModule}\n" else s!"import {sourceModule}\n"
+  let mut out := header.trimAsciiEnd.toString ++ "\n" ++ src ++
     siblings.foldl (fun acc m => acc ++ s!"{imp} {m}\n") ""
   let mut i := 0
   while i < cuts.size do
@@ -1856,7 +1865,7 @@ private def moveDecls (pairs : Array (String × String)) (apply : Bool) : IO UIn
   let some sourceModule ← okOr "" (moduleNameOfPath sourcePath) | return 2
   initSearchPath (← findSysroot) (← targetSearchPath)
   let (source, fileMap, commands, env) ← elaborateFile sourcePath
-  let some cuts ← okOr s!"{sourcePath}: " (cutsFor source commands (pairs.map (parseName ·.2))) | return 1
+  let some cuts ← okOr s!"{sourcePath}: " (cutsFor source fileMap env commands (pairs.map (parseName ·.2))) | return 1
   -- A constant belongs to the destination of the cut whose name prefixes it, so projections,
   -- auxiliary definitions and private names follow their declaration.
   let ownerOf (n : Name) : Option String :=
@@ -1869,6 +1878,17 @@ private def moveDecls (pairs : Array (String × String)) (apply : Bool) : IO UIn
     for u in ci.getUsedConstantsAsSet do
       let some d' := ownerOf u | continue
       unless d' == d || (siblings.getD d #[]).contains d' do siblings := siblings.insert d ((siblings.getD d #[]).push d')
+  -- A split source that still uses a moved constant must import the destination, so the destination
+  -- cannot import the source back; it then keeps only the source's own imports.
+  let localConsts := env.constants.map₂.toList
+  let usesMoved := localConsts.any fun (n, ci) => (ownerOf n).isNone && ci.getUsedConstantsAsSet.any fun u => (ownerOf u).isSome
+  if usesMoved then
+    for (n, ci) in localConsts do
+      if (ownerOf n).isNone then continue
+      let some u := ci.getUsedConstantsAsSet.toList.find? fun u => (ownerOf u).isNone && env.constants.map₂.contains u | continue
+      IO.eprintln (s!"`{n}` uses `{u}`, which stays in {sourcePath}, while {sourcePath} uses the moved declarations: " ++
+        s!"the new module would import the source and the source the new module; move `{u}` too")
+      return 1
   let inputCtx := Parser.mkInputContext source sourcePath
   let (header, _, _) ← Parser.parseHeader inputCtx
   let headerText := match header.raw.getPos?, header.raw.getTailPos? with
@@ -1884,7 +1904,7 @@ private def moveDecls (pairs : Array (String × String)) (apply : Bool) : IO UIn
     for c in mine do
       IO.println s!"{sourcePath}:{(fileMap.toPosition c.range.1).line}: move `{c.name}` → {path}"
     for s in siblings.getD dest #[] do IO.println s!"{path}: import {s}"
-    written := written.push (path, destinationText headerText sourceModule (sourceIsModule source) (siblings.getD dest #[]) mine)
+    written := written.push (path, destinationText headerText sourceModule (sourceIsModule source) (!usesMoved) (siblings.getD dest #[]) mine)
   -- A module that imported the source keeps seeing every declaration it saw: it imports each
   -- destination too, right after its import of the source.  Narrowing these is a later pass.
   let mut importers : Array (String × String × Array Edit) := #[]
@@ -1907,10 +1927,25 @@ private def moveDecls (pairs : Array (String × String)) (apply : Bool) : IO UIn
     IO.println s!"{path}: {imp} {dests.toList}"
     let added := dests.foldl (fun acc d => acc ++ s!"{imp} {d}\n") ""
     importers := importers.push (path, text, #[({ start := next, stop := next, line := 0, replacement := added } : Edit)])
+  -- The source gets the same import form as its own imports use, after the last of them.
+  let mut sourceImport : Array Edit := #[]
+  if usesMoved then
+    let nodes := importNodes header
+    let imp := if sourceIsModule source && nodes.any (hasAtom "public") then "public import" else "import"
+    let lines := dests.foldl (fun acc d => acc ++ s!"{imp} {d}\n") ""
+    IO.println s!"{sourcePath}: {imp} {dests.toList}"
+    -- No import yet: the header is empty or only `module`, so the imports go at its end.
+    sourceImport := match nodes.back?.bind (·.getRange?.map (·.stop)) with
+      | some after =>
+        let next := inputCtx.fileMap.ofPosition ⟨(inputCtx.fileMap.toPosition after).line + 1, 0⟩
+        #[{ start := next, stop := next, line := 0, replacement := lines }]
+      | none =>
+        let tail := header.raw.getTailPos?.getD 0
+        #[{ start := tail, stop := tail, line := 0, replacement := if tail.byteIdx == 0 then lines ++ "\n" else "\n" ++ lines }]
   unless apply do
     IO.println s!"{cuts.size} declaration(s) into {written.size} new file(s), {importers.size} importer(s); preview only, pass --apply to write"
     return 0
-  IO.FS.writeFile sourcePath (applyEdits source (cuts.map fun c => { start := c.range.1, stop := c.range.2, line := 0 }))
+  IO.FS.writeFile sourcePath (applyEdits source (cuts.map (fun c => ({ start := c.range.1, stop := c.range.2, line := 0 } : Edit)) ++ sourceImport))
   for (path, text) in written do
     if let some dir := (path : System.FilePath).parent then IO.FS.createDirAll dir
     IO.FS.writeFile path text
