@@ -7,7 +7,7 @@ def Pt.sw (p : Pt) : Pt := p
 
 instance : Inhabited Pt := ⟨⟨0⟩⟩
 
-/-- Stays behind, and uses everything that moved. -/
-def keep : Pt := Pt.sw default
+/-- Stays behind under the moved `Pt`'s namespace, and uses everything that moved: a name prefix is not ownership. -/
+def Pt.keep : Pt := Pt.sw default
 
 end Fix

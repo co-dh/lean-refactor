@@ -1879,11 +1879,24 @@ private def moveDecls (pairs : Array (String × String)) (apply : Bool) : IO UIn
   initSearchPath (← findSysroot) (← targetSearchPath)
   let (source, fileMap, commands, env) ← elaborateFile sourcePath
   let some cuts ← okOr s!"{sourcePath}: " (cutsFor source fileMap env commands (pairs.map (parseName ·.2))) | return 1
-  -- A constant belongs to the destination of the cut whose name prefixes it, so projections,
-  -- auxiliary definitions and private names follow their declaration.
+  -- A constant belongs to the cut whose command declared it: by its own declaration range, else by its
+  -- nearest ancestor that is a cut or has a range (`rec`, `match_1`, `eq_1`). A name prefix alone is not
+  -- ownership: `S.f`, declared beside a moved structure `S`, stays.
+  let rangeOf (a : Name) := declRangeExt.find? env a <|> declRangeExt.find? env (mkPrivateName env a)
+  let cutAt (r : DeclarationRanges) : Option Cut :=
+    let p := fileMap.ofPosition r.range.pos
+    cuts.find? fun c => c.range.1 ≤ p && p < c.range.2
   let ownerOf (n : Name) : Option String :=
-    let base := (privateToUserName? n).getD n
-    (cuts.find? (·.name.isPrefixOf base)).bind fun c => (pairs.find? fun (_, d) => parseName d == c.name).map (·.1)
+    let cs := ((privateToUserName? n).getD n).components
+    let ancestors := (List.range cs.length).reverse.map fun k => (cs.take (k + 1)).foldl (· ++ ·) Name.anonymous
+    let decided : Option (Option Cut) := match declRangeExt.find? env n with
+      | some r => some (cutAt r)
+      | none => ancestors.findSome? fun a =>
+          match cuts.find? (fun (c : Cut) => c.name == a), rangeOf a with
+          | some c, _ => some (some c)
+          | none, some r => some (cutAt r)
+          | none, none => none
+    decided.join.bind fun (c : Cut) => (pairs.find? fun (p : String × String) => parseName p.2 == c.name).map (·.1)
   -- Each destination imports every other destination one of its constants uses.
   let mut siblings : Std.HashMap String (Array String) := {}
   for (n, ci) in env.constants.map₂.toList do

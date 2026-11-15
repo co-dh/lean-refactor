@@ -1,3 +1,3 @@
 import Fix.Base
 
-def useKeep := Fix.keep
+def useKeep := Fix.Pt.keep

@@ -2,7 +2,7 @@
 # test-move-decl.sh — regression test for `lean-refactor move-decl dest d...`.
 #
 # `scripts/fixtures/move-decl` has `Fix/Base.lean` declare `Pt`, `Pt.sw`, an ANONYMOUS `instance : Inhabited Pt`
-# and `keep`, which uses all three.  Moving the first three into `Fix.Moved` leaves `Base` using declarations it no
+# and `Pt.keep`, which uses all three and stays though `Pt` prefixes its name.  Moving the first three into `Fix.Moved` leaves `Base` using declarations it no
 # longer holds, so it must (a) import `Fix.Moved` itself — and then `Fix.Moved` must not import `Fix.Base`, a
 # cycle — and (b) accept the instance by the name Lean generated for it, `Fix.instInhabitedPt`.  An importer
 # of `Base` (`Fix/Use.lean`) also gets the destination.  The run is APPLIED, so the capped build checks it all.
@@ -34,7 +34,7 @@ absent() {
 check "$base" 'import Fix.Moved'
 absent "$base" 'structure Pt'
 absent "$base" 'instance'
-check "$base" 'def keep : Pt := Pt.sw default'
+check "$base" 'def Pt.keep : Pt := Pt.sw default'
 check "$moved" 'structure Pt'
 check "$moved" 'instance : Inhabited Pt'
 absent "$moved" 'import Fix.Base'
