@@ -1093,19 +1093,24 @@ private partial def referenceIdents (stx : Syntax) : Array Syntax :=
     the qualifier is relative to something resolution does not see, so only the last component
     moves, which is sound only when `old` and `new` share their namespace. -/
 private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw) (line : Nat)
-    (old new : Name) (text : String) (survivor := false) (underOpen := false) : Except String String := do
+    (old new : Name) (text : String) (survivor := false) (underOpen := false) (moved : List (Name × Name) := []) :
+    Except String String := do
   let some c := commandCtxAt? trees start | .error s!"line {line}: no command scope recorded"
+  -- A field access `x.f` reads `f` in the namespace of `x`'s type; when the same batch renames that type
+  -- to `new`'s namespace, `x`'s type moves with it, so only the last component moves here too.
+  let sameNs := old.getPrefix == new.getPrefix || moved.contains (old.getPrefix, new.getPrefix)
   -- `.c` resolves in the namespace of the type expected there, so only the last component moves.
   if text.startsWith "." then
-    unless old.getPrefix == new.getPrefix do
+    unless sameNs do
       .error s!"line {line}: `{text}` names `{old}` in its type's namespace, and `{new}` is in another"
     return s!".{new.updatePrefix .anonymous}"
+  -- `| _ =>` of a `cases … with` is recorded as a use of every constructor it covers; it names none.
+  if (Parser.runParserCategory c.env `term text).toOption.any (·.isOfKind ``Lean.Parser.Term.hole) then return text
   let some (explicit, id) := siteIdent? c.env text
     | .error s!"line {line}: `{text}` does not parse as an identifier"
   -- A part that is a token of the scope (`prefix`) is written `«prefix»`, or the edit does not parse.
   let tokens := Lean.Parser.getTokenTable c.env
   let at_ (n : Name) := (if explicit then "@" else "") ++ n.toStringWithToken (isToken := fun s => (tokens.find? s).isSome)
-  let sameNs := old.getPrefix == new.getPrefix
   if underOpen then
     -- `old` is `N ++ id`; the site names `new` relative to the same `N`.
     let n := (old.components.take (old.components.length - id.components.length)).foldl Name.append .anonymous
@@ -1174,8 +1179,8 @@ private def scanFile (path moduleName : String) : IO (Except UInt32 ScannedFile)
       in its own command's scope, to that constant and nothing else.
     Each site is then respelled by `spellingFor`.  `withDefinition` picks which edit is wanted:
     `rename --uses-only` moves the uses, a real rename moves the binding site as well. -/
-private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool) (survivor := false) :
-    Except String (Array Edit) := do
+private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool) (survivor := false)
+    (moved : List (Name × Name) := []) : Except String (Array Edit) := do
   let old := parseName r.declName
   let new := parseName r.replacement
   let defs := sitesNamed scan.references r.declName (·.definition?.toArray)
@@ -1219,7 +1224,7 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
       | some (_, ps) => ps.any fun p => [``Lean.Parser.Command.openOnly, ``Lean.Parser.Command.openHiding,
           ``Lean.Parser.Command.openRenaming, ``Lean.Parser.Command.export].contains p.getKind
       | none => false
-    let replacement ← spellingFor scan.trees start line old new (String.Pos.Raw.extract scan.source start stop) survivor underOpen
+    let replacement ← spellingFor scan.trees start line old new (String.Pos.Raw.extract scan.source start stop) survivor underOpen moved
     edits := edits.push { start, stop, line, replacement }
   -- The `c` of a `.c` the info trees recorded is a second, unrecorded identifier inside that site.
   return dedupeEdits <| edits.filter fun e => !edits.any fun o =>
@@ -1231,8 +1236,9 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
 private def batchRenameEdits (scan : ScannedFile) (renames : Array Rename) (withDefinition : Bool) :
     Except String (Array Edit) := do
   let mut kept : Array (Rename × Edit) := #[]
+  let moved := renames.toList.map fun r => (parseName r.declName, parseName r.replacement)
   for r in renames do
-    for edit in ← renameEdits scan r withDefinition do
+    for edit in ← renameEdits scan r withDefinition (moved := moved) do
       match kept.find? fun (_, other) => other.start == edit.start && other.stop == edit.stop with
       | some (first, other) =>
           if other.replacement != edit.replacement then
