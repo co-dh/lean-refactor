@@ -1854,6 +1854,19 @@ private def destinationText (header sourceModule : String) (isModule importSourc
     destinations and then the repository under `cap`, and restores everything if either fails. -/
 private def moveDecls (pairs : Array (String × String)) (apply : Bool) : IO UInt32 := do
   if pairs.isEmpty then IO.eprintln "expected at least one <dest-module> <decl> pair"; return 2
+  -- A destination is a module name; a `.lean` path is mapped to one the way `rename` maps a file, so no
+  -- import is ever written that is not a module name.
+  let mut named : Array (String × String) := #[]
+  for (m, d) in pairs do
+    let m' ← if m.endsWith ".lean" then
+        match moduleNameOfPath m with
+        | .ok n => pure n
+        | .error e => IO.eprintln s!"destination `{m}`: {e}"; return 2
+      else pure m
+    if m'.any fun c => c == '/' || c.isWhitespace then
+      IO.eprintln s!"destination `{m}` is not a module name (no `/`, spaces); write it as `Dir.Module` or `Dir/Module.lean`"; return 2
+    named := named.push (m', d)
+  let pairs := named
   let mut sources : Array String := #[]
   for (_, d) in pairs do
     match ← fileOf none d with

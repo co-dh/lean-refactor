@@ -15,7 +15,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/move-decl"/. "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix
-out=$("$root/scripts/lean-refactor" move-decl Fix.Moved Fix.Pt Fix.Pt.sw Fix.instInhabitedPt --apply)
+out=$("$root/scripts/lean-refactor" move-decl Fix/Moved.lean Fix.Pt Fix.Pt.sw Fix.instInhabitedPt --apply)
 echo "$out"
 base=$(cat Fix/Base.lean); moved=$(cat Fix/Moved.lean); use=$(cat Fix/Use.lean)
 
@@ -39,5 +39,6 @@ check "$moved" 'structure Pt'
 check "$moved" 'instance : Inhabited Pt'
 absent "$moved" 'import Fix.Base'
 check "$use" 'import Fix.Moved'
+absent "$base$use" 'Moved.lean'
 
 if [ "$fail" = 0 ]; then echo "test-move-decl: PASS"; else echo "test-move-decl: FAIL"; exit 1; fi
