@@ -59,7 +59,8 @@ usage: lean-refactor command [args] [--in g] [--apply]
        literally writes it — `≫`, `⊆ₛ`.  Not a declaration, so the index has no row for it.
 
 query
-  index [--full] [-K k=v]                 build or refresh the index: the root and every nested lake package
+  index [--full] [-K k=v]                 bring the index up to date: changed modules only, every package;
+                                          fails naming each module edited since its last build
   uses d                                  modules that use d
   stmt frag                               signatures of declarations whose name has frag in it
   dup [--min-nodes n]                     repeated source subtrees
@@ -144,13 +145,21 @@ guessed — write the module as its path to say which you meant.
 `index` recreates it. Positions in `decl_range` and `use_site` are zero-based UTF-16 LSP positions;
 `syntax_node.b0` and `b1` are byte offsets into the source file. The DDL is `LeanRefactor.Db.schemaSql`.
 
-Run from the root, `index` also refreshes every nested lake package into the same database, so one query
-answers for the whole repository; `module.source` stays root-relative (`sub/Sub/X.lean`). Each nested package
-is refreshed by a child of the tool under `lake env` in that package, because its modules import through its
-own search path; `-K key=value` (repeatable) goes to that `lake`, for a lakefile that reads a dependency's path
-from a configuration option. A nested package with no build is named on stderr and keeps its rows; a child
-that fails sets the exit code. `lean-refactor -C sub index` refreshes `sub` and the packages nested in it
-into the root's database; `--full` runs only from the root. A database found under a nested package is left
+The database stays up to date by itself: every command that reads it first runs the same freshness check
+as `index`, over every package of the repository (root and nested), because a query reads all their rows.
+Per package it compares each module's artefact hashes (`<M>.ilean.hash`, `<M>.olean*.hash`) with the
+`module.ilean_hash`/`olean_hash` recorded at extraction, and re-extracts only the modules that differ, are
+new, or are gone. A package with no changed module costs hash-file reads and one `select`; a changed one is
+refreshed in-process when it is the current package, otherwise by a child of the tool under `lake env` in
+that package, because its modules import through its own search path; `-K key=value` (repeatable) goes to
+that `lake`. A module whose SOURCE changed since its last build (Lake's `<M>.trace` records the source hash it
+compiled) has unchanged artefacts and so stale rows: it is named with the `lake -d <pkg> build …` that fixes
+it, and the command fails — a query exits nonzero, a rename falls back to per-file elaboration — rather than
+answering from those rows. So does a package with indexed rows but no build directory.
+
+A reader that bypasses the tool (`sqlite3` on the file) runs `lean-refactor index` first: on an unchanged
+repository it re-extracts nothing and returns in well under a second. `module.source` stays root-relative
+(`sub/Sub/X.lean`); `--full` discards the database and runs only from the root. A database found under a nested package is left
 from an older version of the tool: every run that refreshes the index names it on stderr as stale, and it can be deleted.
 
 The nine tables below are the whole readable schema. (Two more, `syntax_node_in` and
@@ -463,6 +472,9 @@ the info trees never recorded, and modules that depend through notation without 
 - **Do not name a file** unless the tool reports the name as ambiguous.
 - **Batch renames of one kind.** Scanning is the whole cost of a sweep, so `rename a b c d` costs one
   pass where two commands cost two. Mixed kinds are refused.
-- **Rebuild after reverting a source by hand**, or the index keeps answering for the edit you undid.
+- **Rebuild after reverting a source by hand**: until then every command names the module and refuses the index.
+- **Rename modules that move together in ONE command** (`rename A.X B.X A.Y B.Y --apply`): the group is
+  verified by one build, so intermediate states that would not build (an import cycle) do not matter, and
+  missing target directories are created.
 - **No output for minutes means a hung import**, not a slow one — usually orphaned
   `.olean.server`/`.olean.private` parts from a rolled-back build. The tool names the files to delete.

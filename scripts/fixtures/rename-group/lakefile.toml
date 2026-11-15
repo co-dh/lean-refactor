@@ -1,0 +1,6 @@
+name = "grp"
+defaultTargets = ["Grp"]
+
+[[lean_lib]]
+name = "Grp"
+globs = ["Grp.+"]

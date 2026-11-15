@@ -201,13 +201,22 @@ private def childCause (o : IO.Process.Output) : IO String := do
     no longer required, so importing the scan as a whole failed outright.  An artefact whose source
     file is gone is not part of the repository being indexed — it cannot be edited, so nothing that
     reads this index can act on it.  Dropped, never silently: the count is reported. -/
-private def withSources (scanned : Array Module) : IO (Array Module × Nat) := do
+private def withSources (dir : System.FilePath) (scanned : Array Module) : IO (Array Module × Nat) := do
   let mut kept := #[]
   for m in scanned do
-    if ← System.FilePath.pathExists (System.FilePath.mk m.source) then kept := kept.push m
+    if ← (dir / m.source).pathExists then kept := kept.push m
   return (kept, scanned.size - kept.size)
 
-/-- Refresh the index at `dbPath`, scanning `buildDir`. With `full := true`, discard the database first.
+/-- Package `me`'s build directory, under its root `dir`, against the rows the database stores for
+    it: (every scanned module with a source, the stale ones, the removed names, the source-less
+    artefacts).  Reads hash files and one `select`, imports nothing, so it is what a no-op costs. -/
+private def compare (dbPath : String) (dir : System.FilePath) (packages : Array System.FilePath)
+    (me : Option System.FilePath) : IO (Array Module × Array Module × Array String × Nat) := do
+  let (scanned, orphaned) ← withSources dir (← scanDir (dir / Db.buildDir).toString "")
+  let stored ← storedModules dbPath fun source => packageOf packages source == me
+  return (scanned, staleModules scanned stored, removedModules scanned stored, orphaned)
+
+/-- Refresh the index at `dbPath` from this package's `Db.buildDir`.
     Returns (modules re-extracted, modules dropped, source-less artefacts skipped).
 
     Each stale module also gets its `syntax_node` rows: the tree is a byproduct of the elaboration
@@ -218,16 +227,11 @@ private def withSources (scanned : Array Module) : IO (Array Module × Nat) := d
     the root itself), and `packages` every nested package of that root: the refresh owns exactly the
     stored modules whose source `packageOf` places in `me`, and stores its sources root-relative, so
     one database answers for every package of the repository. -/
-public def refresh (dbPath buildDir : String) (full : Bool) (packages : Array System.FilePath)
+public def refresh (dbPath : String) (packages : Array System.FilePath)
     (me : Option System.FilePath) : IO (Nat × Nat × Nat) := do
-  if full then
-    -- Drop the WAL and SHM too, so a stale write-ahead log cannot be replayed into the fresh file.
-    for f in #[dbPath, dbPath ++ "-wal", dbPath ++ "-shm"] do Db.removeIfPresent f
+  let buildDir := Db.buildDir
   _ ← Db.ensureSchema dbPath
-  let (scanned, orphaned) ← withSources (← scanDir buildDir "")
-  let stored ← storedModules dbPath fun source => packageOf packages source == me
-  let stale := staleModules scanned stored
-  let removed := removedModules scanned stored
+  let (_, stale, removed, orphaned) ← compare dbPath "." packages me
   deletePartitions dbPath (stale.map (·.name) ++ removed)
   let mut declRanges := #[]
   let mut useSites := #[]
@@ -293,10 +297,10 @@ public def refresh (dbPath buildDir : String) (full : Bool) (packages : Array Sy
 
 /-- Refresh the modules of one package (`me`, `none` for the root) into `dbPath` and print a
     one-line summary naming the package. -/
-private def refreshPackage (dbPath : String) (full : Bool) (packages : Array System.FilePath)
+private def refreshPackage (dbPath : String) (packages : Array System.FilePath)
     (me : Option System.FilePath) : IO Unit := do
   let t0 ← IO.monoMsNow
-  let (reExtracted, dropped, orphaned) ← refresh dbPath Db.buildDir full packages me
+  let (reExtracted, dropped, orphaned) ← refresh dbPath packages me
   let elapsed := (← IO.monoMsNow) - t0
   let sql := "select source from module;"
   let .arr rows ← Db.query dbPath sql | throw <| IO.userError s!"{dbPath}: `{sql}` did not return an array"
@@ -310,20 +314,87 @@ private def refreshPackage (dbPath : String) (full : Bool) (packages : Array Sys
   -- Before the next package's child writes to the same stream, so the lines keep their order.
   (← IO.getStdout).flush
 
-/-- `lean-refactor index [--full] [-K key=value]…`: refresh the root package, then every nested lake
-    package of the repository into the SAME database, and print a summary line per package.  Returns
-    the process exit code.
+/-- Package `me` (`none` for the root) of `repo`, as a directory. -/
+private def dirOf (repo : Db.Repo) : Option System.FilePath → System.FilePath
+  | some p => repo.root / p
+  | none => repo.root
 
-    A nested package's modules import through ITS search path (its own `.lake` and requirements), so
-    each is refreshed by a child of this binary under that package's `lake env`, one package at a
-    time — one Lean environment per process.  `lakeArgs` (`-K key=value`) go to that `lake`, for a
-    lakefile whose dependency paths are configuration options.  The child inherits `scripts/cap`'s
-    limit, and the lock this run holds on the database.
+/-- Bring the repository's one database up to date with the build of EVERY package, whichever one
+    this process runs in: a query reads every package's rows, so refreshing only the current one let
+    the nested package's rows go hours stale behind builds that never ran `index`.
 
-    Run in a nested package (`-C <dir>`), it refreshes that package and the packages nested in it into
-    the ROOT's database: the repository has one index, and `--full`, which discards it, runs only
-    from the root. -/
-public def run (full : Bool) (lakeArgs : Array String) : IO UInt32 := do
+    Per package, `compare` reads the artefact hashes against the stored ones — no import, so an
+    unchanged repository costs hash-file reads and one `select` per package — and only a package
+    with a changed module is refreshed: in-process when it is this process's package, otherwise by
+    an `index-package` child under its own `lake env`, the same per-module path `index` takes.
+
+    `built dir module source` says whether the module's artefacts were made from the source as it is
+    now.  A source edited since its last build has an unchanged artefact, so no hash comparison sees
+    it, and its rows describe text that is gone: every such module is named, with the build command,
+    and with `strict` the refresh then THROWS, so no query answers from those rows.  Without it the
+    names go to `log` and the caller proceeds: the edit commands check every file they touch against
+    its build themselves, and the workflow "edit a declaration, then let the tool fix its uses" runs
+    before any build.  `log` gets each package's refresh line too.
+    Returns (modules re-extracted, modules dropped). -/
+public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
+    (built : System.FilePath → String → String → IO Bool) (log : String → IO Unit) : IO (Nat × Nat) := do
+  let dbPath := repo.db
+  let packages ← nestedPackages repo.root
+  warnStaleIndexes repo packages
+  _ ← Db.ensureSchema dbPath
+  let self := (← IO.appPath).toString
+  let mut unbuilt : Array String := #[]
+  let mut reExtracted := 0
+  let mut dropped := 0
+  for me in (#[none] ++ packages.map some : Array (Option System.FilePath)) do
+    let dir := dirOf repo me
+    let label := (me.map toString).getD "."
+    unless ← (dir / Db.buildDir).isDir do
+      let stored ← storedModules dbPath fun source => packageOf packages source == me
+      unless stored.isEmpty do
+        unbuilt := unbuilt.push s!"{label}: not built ({dir / Db.buildDir} missing), so none of its \
+          {stored.size} indexed module(s) can be checked; build it with `lake -d {dir} build`"
+      continue
+    let (scanned, stale, removed, _) ← compare dbPath dir packages me
+    let old ← scanned.filterM fun m => return !(← built dir m.name m.source)
+    unless old.isEmpty do
+      let names := " ".intercalate (old.map (·.name)).toList
+      -- The second fix is for a module no target builds any more: its artefacts are left from a
+      -- build long ago, and deleting them drops its rows instead.
+      let artefacts := " ".intercalate (old.map fun m => s!"{dir / Db.buildDir / (m.name.replace "." "/")}.*").toList
+      unbuilt := unbuilt.push s!"{label}: {old.size} module(s) edited since their last build: {names}\n  \
+        build them with `lake -d {dir} build {names}`\n  \
+        or, for a module no target builds, drop its rows by deleting its artefacts: `rm {artefacts}`"
+    if stale.isEmpty && removed.isEmpty then continue
+    if me == repo.pkg then
+      let (n, d, _) ← refresh dbPath packages me
+      log s!"{label}: index refreshed: {n} module(s) re-extracted, {d} dropped"
+    else
+      let args := lakeArgs ++ #["env", self, "index-package", dbPath, label] ++ packages.map toString
+      let out ← IO.Process.output { cmd := "lake", args, cwd := some dir }
+      unless out.stdout.isEmpty do log out.stdout.trimAsciiEnd.toString
+      unless out.stderr.isEmpty do IO.eprint out.stderr
+      if out.exitCode != 0 then
+        throw <| IO.userError s!"{label}: `lake {" ".intercalate (lakeArgs ++ #["env"]).toList} \
+          lean-refactor index-package` exited {out.exitCode}; its stderr is above.  A dependency path \
+          its lakefile reads from a configuration option is passed as `lean-refactor index -K key=value`"
+    reExtracted := reExtracted + stale.size
+    dropped := dropped + removed.size
+  unless unbuilt.isEmpty do
+    let report := "\n".intercalate unbuilt.toList ++ "\nthe index holds these modules' rows from their \
+      last build"
+    if strict then throw <| IO.userError s!"{report}, so it answers for none of them until they are built"
+    log s!"{report}; each file this command touches is checked against its build, and an edited one is \
+      elaborated rather than read from the index"
+  return (reExtracted, dropped)
+
+/-- `lean-refactor index [--full] [-K key=value]…`: `freshen` the repository's one database and print
+    one line per refreshed package and a summary.  Returns the process exit code: nonzero when a
+    module is edited but not built, or a package's refresh failed.  `lakeArgs` (`-K key=value`) go to
+    each nested package's `lake`.  `--full` discards the database first, and runs only from the root,
+    since the database holds every package's rows. -/
+public def run (full : Bool) (lakeArgs : Array String)
+    (built : System.FilePath → String → String → IO Bool) : IO UInt32 := do
   unless ← System.FilePath.isDir Db.buildDir do
     IO.eprintln s!"{Db.buildDir} does not exist; run `lake build` first"
     return 1
@@ -334,49 +405,29 @@ public def run (full : Bool) (lakeArgs : Array String) : IO UInt32 := do
         package's rows; run it from the root {repo.root}, not from the nested package `{me}`"
       return 1
   let dbPath := repo.db
-  let all ← nestedPackages repo.root
-  warnStaleIndexes repo all
-  let inside (p : System.FilePath) := match repo.pkg with
-    | some me => p != me && p.components.take me.components.length == me.components
-    | none => true
-  let root := repo.root
-  Db.withIndexLock repo do
-    refreshPackage dbPath full all repo.pkg
-    let self := (← IO.appPath).toString
-    let mut status : UInt32 := 0
-    for pkg in all.filter inside do
-      -- Not an error: a fresh checkout or worktree has not built every package, and failing would
-      -- block every index of the root.  Said, with the command that fixes it, never skipped silently.
-      unless ← (root / pkg / Db.buildDir).isDir do
-        IO.eprintln s!"{pkg}: nested lake package not built ({pkg}/{Db.buildDir} missing), so its \
-          modules keep the rows of its last index; build it with `lake -d {root / pkg} build`, then rerun \
-          `lean-refactor index`"
-        continue
-      let args := lakeArgs ++ #["env", self, "index-package", dbPath, pkg.toString] ++
-        all.map toString
-      let out ← IO.Process.output { cmd := "lake", args, cwd := some (root / pkg) }
-      unless out.stdout.isEmpty do IO.print out.stdout
-      unless out.stderr.isEmpty do IO.eprint out.stderr
-      if out.exitCode != 0 then
-        IO.eprintln s!"{pkg}: `lake {" ".intercalate (lakeArgs ++ #["env"]).toList} lean-refactor \
-          index-package` exited {out.exitCode}; its stderr is above.  A dependency path its lakefile \
-          reads from a configuration option is passed as `lean-refactor index -K key=value`"
-        status := out.exitCode
+  Db.withIndexLock (α := UInt32) repo do
+    -- Drop the WAL and SHM too, so a stale write-ahead log cannot be replayed into the fresh file.
+    if full then for f in #[dbPath, dbPath ++ "-wal", dbPath ++ "-shm"] do Db.removeIfPresent f
+    let t0 ← IO.monoMsNow
+    match ← (freshen repo lakeArgs true built IO.println).toBaseIO with
+    | .error e => IO.eprintln (toString e); return 1
+    | .ok (n, d) =>
+      IO.println s!"index up to date: {n} module(s) re-extracted, {d} dropped, in {(← IO.monoMsNow) - t0} ms"
     -- A full extract stages every module's nodes and then deletes them, which leaves a quarter of a
     -- gigabyte of freed pages the file never gives back on its own.  Only on `full`: an incremental
-    -- refresh's freelist is exactly what the NEXT refresh's staging writes into, so compacting it
-    -- would trade seconds for pages about to be reallocated.
+    -- refresh's freelist is exactly what the NEXT refresh's staging writes into.
     if full then Db.exec dbPath "vacuum;"
-    return status
+    return 0
 
-/-- `lean-refactor index-package DB PKG PACKAGES…`, the child half of `run`: run in the nested package
-    `PKG` under its `lake env`, refresh its modules into the root's database `DB`. -/
-public def runPackage (dbPath : String) (me : System.FilePath) (packages : Array System.FilePath) :
+/-- `lean-refactor index-package DB PKG PACKAGES…`, the child half of `freshen`: run in the package
+    `PKG` (`.` for the root) under its `lake env`, refresh its modules into the root's database `DB`.
+    The parent holds the index lock. -/
+public def runPackage (dbPath : String) (me : Option System.FilePath) (packages : Array System.FilePath) :
     IO UInt32 := do
   unless ← System.FilePath.isDir Db.buildDir do
-    IO.eprintln s!"{me}/{Db.buildDir} does not exist; run `lake build` in {me} first"
+    IO.eprintln s!"{(me.map toString).getD "."}/{Db.buildDir} does not exist; run `lake build` there first"
     return 1
-  refreshPackage dbPath false packages (some me)
+  refreshPackage dbPath packages me
   return 0
 
 end LeanRefactor.Index

@@ -656,13 +656,8 @@ private def gatedWrite (path source updated action : String) : IO UInt32 := do
 
 /-! ## Renaming a module
 
-`rename-module` changes both a module's repository-relative filename and every Lean `import` that
-names it.  Import edits are deliberately line-oriented and exact: after the old module name only
-whitespace or a `--` comment is accepted, so docstrings, declaration names, and longer module names
-are left alone.
-
-Applying the operation is transactional at repository scale.  The old file and all edited importers
-are restored when the capped repository build fails. -/
+A module rename changes a module's repository-relative filename and every Lean `import` that names
+it; `renameModules`, beside `renameAll`, does a whole group as one transaction. -/
 
 private def modulePath (moduleName : String) : Except String String := do
   if moduleName.isEmpty then throw "module name must not be empty"
@@ -670,74 +665,6 @@ private def modulePath (moduleName : String) : Except String String := do
   unless parts.all fun part => !part.isEmpty do
     throw s!"invalid module name: {moduleName}"
   pure <| moduleName.replace "." "/" ++ ".lean"
-
-private def renameImportLine (line oldModule newModule : String) : String × Bool :=
-  let trimmed := line.trimAscii.toString
-  let oldImport := "import " ++ oldModule
-  let suffix := (trimmed.drop oldImport.length).trimAscii.toString
-  if trimmed.startsWith oldImport && (suffix.isEmpty || suffix.startsWith "--") then
-    (line.replace ("import " ++ oldModule) ("import " ++ newModule), true)
-  else
-    (line, false)
-
-private def renameImports (source oldModule newModule : String) : String × Nat := Id.run do
-  let mut changed := 0
-  let mut lines := []
-  for line in source.splitOn "\n" do
-    let (line, didChange) := renameImportLine line oldModule newModule
-    if didChange then changed := changed + 1
-    lines := line :: lines
-  return (String.intercalate "\n" lines.reverse, changed)
-
-private def restoreModuleRename (oldPath newPath : String)
-    (backups : Array (String × String)) : IO Unit := do
-  if ← System.FilePath.pathExists newPath then
-    IO.FS.rename newPath oldPath
-  for (path, source) in backups do
-    IO.FS.writeFile path source
-
-private def renameModule (oldModule newModule : String) (apply : Bool) : IO UInt32 := do
-  let some oldPath ← okOr "" (modulePath oldModule) | return 2
-  let some newPath ← okOr "" (modulePath newModule) | return 2
-  if oldPath == newPath then
-    IO.eprintln "old and new module names resolve to the same path"
-    return 2
-  unless ← System.FilePath.pathExists oldPath do
-    IO.eprintln s!"module source does not exist: {oldPath}"
-    return 1
-  if ← System.FilePath.pathExists newPath then
-    IO.eprintln s!"refusing to overwrite existing module source: {newPath}"
-    return 1
-  let files ← leanFilesUnder "."
-  let mut changes : Array (String × String × String × Nat) := #[]
-  for rawPath in files do
-    let path := if rawPath.startsWith "./" then (rawPath.drop 2).toString else rawPath
-    let source ← IO.FS.readFile path
-    let (updated, count) := renameImports source oldModule newModule
-    if count > 0 then changes := changes.push (path, source, updated, count)
-  IO.println s!"rename {oldPath} -> {newPath}"
-  for (path, _, _, count) in changes do
-    IO.println s!"{path}: rewrite {count} import(s): {oldModule} -> {newModule}"
-  unless apply do
-    IO.println "preview only; pass --apply to write"
-    return 0
-  let backups := changes.map fun (path, source, _, _) => (path, source)
-  try
-    for (path, _, updated, _) in changes do IO.FS.writeFile path updated
-    IO.FS.rename oldPath newPath
-    let build ← repositoryBuild
-    unless build.stdout.isEmpty do IO.eprint build.stdout
-    unless build.stderr.isEmpty do IO.eprint build.stderr
-    if build.exitCode != 0 then
-      restoreModuleRename oldPath newPath backups
-      IO.eprintln s!"whole-repository build failed after renaming `{oldModule}`; restored"
-      return build.exitCode
-    IO.println s!"renamed module `{oldModule}` to `{newModule}`; whole-repository build passed"
-    return 0
-  catch error =>
-    restoreModuleRename oldPath newPath backups
-    IO.eprintln s!"module rename failed and was restored: {error}"
-    return 1
 
 /-! ## Moving a declaration between files
 
@@ -1476,10 +1403,11 @@ private def forkPerFile (pattern : String) (childArgs : String → Array String)
     restores an `.ilean` with the time it was first produced, so a module rebuilt correctly after a
     checkout read as older than its source.  The trace names the checkout that BUILT it, which a
     copied `.lake` does not share, so the key is matched by its trailing path components.  Any
-    missing or unreadable piece fails the guard, and a failed guard only means elaborating the file. -/
-private def builtFromSource (path : String) : IO Bool := do
-  let .ok moduleName := moduleNameOfPath path | return false
-  let base := System.FilePath.mk Db.buildDir / System.FilePath.mk (moduleName.replace "." "/")
+    missing or unreadable piece fails the guard, and a failed guard only means elaborating the file.
+    `dir` is the package root `path` (relative to it) belongs to: `Index.freshen` checks every package
+    of the repository from wherever it runs. -/
+private def builtIn (dir : System.FilePath) (moduleName path : String) : IO Bool := do
+  let base := dir / Db.buildDir / System.FilePath.mk (moduleName.replace "." "/")
   try
     let .ok trace := Json.parse (← IO.FS.readFile (base.addExtension "trace")) | return false
     let .ok (inputs : Array Json) := trace.getObjValAs? (Array Json) "inputs" | return false
@@ -1492,14 +1420,20 @@ private def builtFromSource (path : String) : IO Bool := do
     let some recorded := recorded? | return false
     let .ok ilean := trace.getObjVal? "outputs" >>= (·.getObjValAs? String "i") | return false
     let onDisk := (← IO.FS.readFile (base.addExtension "ilean.hash")).trimAscii.toString
-    return (← Lake.computeTextFileHash path).hex == recorded && (System.FilePath.mk ilean).fileStem == some onDisk
+    return (← Lake.computeTextFileHash (dir / path)).hex == recorded && (System.FilePath.mk ilean).fileStem == some onDisk
   catch _ => return false
+
+private def builtFromSource (path : String) : IO Bool := do
+  let .ok moduleName := moduleNameOfPath path | return false
+  builtIn "." moduleName path
 
 /-- Refresh the target repository's index and return its database path.  Any failure — no build
     directory, the refresh throws — prints the one-line unavailability note on stderr and returns
     `none`; the callers then fall back to per-file elaboration, never aborting a rename because
-    the index is unavailable. -/
-private def refreshedIndex? : IO (Option String) := do
+    the index is unavailable.  `strict` is for the read-only reports, which answer from the rows
+    alone: a module edited since its build then makes the index unavailable, where an edit command
+    is told the names and proceeds (`Index.freshen`). -/
+private def refreshedIndex? (strict := false) : IO (Option String) := do
   let buildDir := Db.buildDir
   unless ← System.FilePath.isDir buildDir do
     IO.eprintln s!"refactor index unavailable: {buildDir} does not exist; \
@@ -1514,11 +1448,9 @@ private def refreshedIndex? : IO (Option String) := do
   let repo ← Db.locate
   let dbPath := repo.db
   try
-    -- This package's rows only, in the repository's one database, so the other packages' rows
-    -- `index` wrote are kept.
-    let packages ← nestedPackages repo.root
-    Index.warnStaleIndexes repo packages
-    _ ← Db.withIndexLock repo (Index.refresh dbPath buildDir false packages repo.pkg)
+    -- Every package, not only this one: the query reads them all.  On stderr, so a query's own
+    -- output stays parseable.
+    _ ← Db.withIndexLock repo (Index.freshen repo #[] strict builtIn IO.eprintln)
     pure (some dbPath)
   catch e =>
     IO.eprintln s!"refactor index unavailable ({toString e}); falling back to per-file elaboration"
@@ -1701,7 +1633,7 @@ private def warnSilentDependents (dbPath declName : String) : IO Unit := do
     modules that name it without depending on it.  A read-only report; the caller edits files, so
     every module name is joined to its `module.source` path first. -/
 private def usesReport (declName : String) : IO UInt32 := do
-  let some dbPath ← refreshedIndex? | return 1
+  let some dbPath ← refreshedIndex? (strict := true) | return 1
   let sites ← Query.useModules dbPath declName
   let dependents ← Query.dependentModules dbPath declName
   let silent ← Query.silentDependents dbPath declName
@@ -1727,7 +1659,7 @@ private def usesReport (declName : String) : IO UInt32 := do
     spells it.  A read-only report answered entirely from the index — the point of storing the
     signature is that no file has to be opened to read one back. -/
 private def stmtReport (fragment : String) : IO UInt32 := do
-  let some dbPath ← refreshedIndex? | return 1
+  let some dbPath ← refreshedIndex? (strict := true) | return 1
   let matched ← Query.declStatements dbPath fragment
   if matched.isEmpty then
     IO.println s!"no indexed declaration's name contains `{fragment}`"
@@ -1741,7 +1673,7 @@ private def stmtReport (fragment : String) : IO UInt32 := do
     graph is named after the repository it was built in, which is the directory the tool is run in —
     the index it reads is that repository's. -/
 private def graphPage (outPath : String) : IO UInt32 := do
-  let some dbPath ← refreshedIndex? | return 1
+  let some dbPath ← refreshedIndex? (strict := true) | return 1
   let repo := (← IO.currentDir).fileName.getD "this repository"
   let (nodes, edges, hubs) ← Graph.write dbPath outPath repo
   IO.println s!"{outPath}: {nodes} declarations, {edges} edges, {hubs} hub(s) left out"
@@ -2266,7 +2198,7 @@ private def modularizeStage (path stagePath : String) (nodes : Array SyntaxRows.
     another, and a shape that repeats because Lean's syntax gives it no other spelling is not a
     duplicate — which is what `--min-nodes` is for. -/
 private def dupReport (minNodes : Nat) : IO UInt32 := do
-  let some dbPath ← refreshedIndex? | return 1
+  let some dbPath ← refreshedIndex? (strict := true) | return 1
   let groups ← Query.cloneGroups dbPath minNodes
   IO.println s!"{groups.size} repeated fragment(s) of ≥ {minNodes} node(s)"
   -- One read per file however many occurrences it holds: a big clone group crosses few files and a
@@ -2318,7 +2250,7 @@ private def collapseTarget? (direct : Std.HashMap String (Array String))
     which is the triage a reader would otherwise do by hand, and the reason a group is a candidate
     rather than a task. -/
 private def semanticDupReport (column what : String) (minSize : Nat) : IO UInt32 := do
-  let some dbPath ← refreshedIndex? | return 1
+  let some dbPath ← refreshedIndex? (strict := true) | return 1
   let groups ← Query.dupGroups dbPath column minSize
   let direct ← Query.importEdges dbPath
   IO.println s!"{groups.size} group(s) of declarations with the same {what}"
@@ -4492,6 +4424,112 @@ private def notateGlob (pattern declName form : String) (apply : Bool) : IO UInt
     name is never opened. -/
 private def wholeRepository : String := "**.lean"
 
+private partial def firstIdentSyntax? (stx : Syntax) : Option Syntax :=
+  if stx.isIdent then some stx else stx.getArgs.findSome? firstIdentSyntax?
+
+/-- `source` with every import of an old module of `renames` naming the new one, and how many imports
+    changed.  Lean's header parser finds the imports, so every modifier (`public`, `meta`, `all`) and
+    layout it accepts is covered, and only the module name's own source range is replaced. -/
+private def renameImports (path source : String) (renames : Array (Name × Name)) : IO (String × Nat) := do
+  let (header, _, _) ← Parser.parseHeader (Parser.mkInputContext source path)
+  let mut out := ""
+  let mut last : String.Pos.Raw := 0
+  let mut count := 0
+  for imp in importNodes header.raw do
+    let some ident := firstIdentSyntax? imp | continue
+    let some (_, new) := renames.find? (·.1 == ident.getId) | continue
+    let (some s, some e) := (ident.getPos?, ident.getTailPos?) | continue
+    out := out ++ String.Pos.Raw.extract source last s ++ new.toString
+    last := e
+    count := count + 1
+  return (out ++ String.Pos.Raw.extract source last ⟨source.utf8ByteSize⟩, count)
+
+/-- The ancestors of `path` that do not exist, outermost first: what creating its directory adds. -/
+private partial def missingDirs (path : System.FilePath) : IO (Array System.FilePath) := do
+  let some dir := path.parent | return #[]
+  if dir.toString.isEmpty || (← dir.pathExists) then return #[]
+  return (← missingDirs dir).push dir
+
+/-- Rename a GROUP of modules as one transaction: rewrite every import of each, move each file
+    (creating the directories its new path needs), and judge the whole group by ONE capped repository
+    build.  One build, not one per pair: moving modules that import each other passes through states
+    where some are moved and some not, and those states need not build (an import cycle), so a
+    per-pair check rejected a group whose end state builds.  On failure everything is restored —
+    files, imports and the directories this run created — unless `--keep`. -/
+private def renameModules (renames : Array (String × String)) (apply : Bool) : IO UInt32 := do
+  let mut moves : Array (String × String) := #[]
+  for (oldModule, newModule) in renames do
+    let some oldPath ← okOr "" (modulePath oldModule) | return 2
+    let some newPath ← okOr "" (modulePath newModule) | return 2
+    if oldPath == newPath then
+      IO.eprintln s!"{oldModule}: old and new module names resolve to the same path"
+      return 2
+    unless ← System.FilePath.pathExists oldPath do
+      IO.eprintln s!"module source does not exist: {oldPath}"
+      return 1
+    if ← System.FilePath.pathExists newPath then
+      IO.eprintln s!"refusing to overwrite existing module source: {newPath}"
+      return 1
+    if moves.any (·.2 == newPath) then
+      IO.eprintln s!"two modules of the group would move to {newPath}"
+      return 2
+    moves := moves.push (oldPath, newPath)
+  let names := renames.map fun (o, n) => (o.toName, n.toName)
+  let mut changes : Array (String × String × String × Nat) := #[]
+  for rawPath in ← leanFilesUnder "." do
+    let path := if rawPath.startsWith "./" then (rawPath.drop 2).toString else rawPath
+    let source ← IO.FS.readFile path
+    let (updated, count) ← renameImports path source names
+    if count > 0 then changes := changes.push (path, source, updated, count)
+  for (oldPath, newPath) in moves do IO.println s!"rename {oldPath} -> {newPath}"
+  for (path, _, _, count) in changes do IO.println s!"{path}: rewrite {count} import(s)"
+  unless apply do
+    IO.println "preview only; pass --apply to write"
+    return 0
+  let mut created : Array System.FilePath := #[]
+  -- Artefacts at a path whose source has moved away are debris: a source-less module's split parts
+  -- make every later command refuse to run.  The old paths after a move, the new ones after a restore.
+  let dropArtefactsOf (paths : Array String) : IO Unit := do
+    for path in paths do
+      for artefact in buildArtefacts path do
+        if ← System.FilePath.pathExists artefact then IO.FS.removeFile artefact
+  -- Moves are undone before the importers are rewritten back: a moved module can be an importer.
+  let restore (created : Array System.FilePath) : IO Unit := do
+    for (oldPath, newPath) in moves.reverse do
+      if ← System.FilePath.pathExists newPath then IO.FS.rename newPath oldPath
+    for (path, source, _, _) in changes do IO.FS.writeFile path source
+    dropArtefactsOf (moves.map (·.2))
+    for dir in created.reverse do
+      try IO.FS.removeDir dir catch e => IO.eprintln s!"{dir}: created by this rename, not removed: {e}"
+  try
+    for (path, _, updated, _) in changes do IO.FS.writeFile path updated
+    for (oldPath, newPath) in moves do
+      let missing ← missingDirs newPath
+      for dir in missing do IO.FS.createDir dir
+      created := created ++ missing
+      IO.FS.rename oldPath newPath
+  catch error =>
+    restore created
+    IO.eprintln s!"module rename failed and was restored: {error}"
+    return 1
+  let build ← repositoryBuild
+  unless build.stdout.isEmpty do IO.eprint build.stdout
+  unless build.stderr.isEmpty do IO.eprint build.stderr
+  let what := s!"renaming {renames.size} module(s)"
+  if build.exitCode == 0 then
+    dropArtefactsOf (moves.map (·.1))
+    IO.println s!"{what}: whole-repository build passed"
+    return 0
+  if ← keepFailedEdit.get then
+    dropArtefactsOf (moves.map (·.1))
+    IO.eprintln s!"whole-repository build failed after {what}; the edit is KEPT (--keep)"
+    return build.exitCode
+  restore created
+  -- The failed build wrote artefacts for the edited importers; rebuilding puts them back in step
+  -- with the restored sources, which the index's freshness check would otherwise flag.
+  discard repositoryBuild
+  IO.eprintln s!"whole-repository build failed after {what}; restored"
+  return build.exitCode
 /-- `rename`, over whatever the caller named.  The kind decides the machinery — a declaration is a
     batch over the files that mention it, a module is a file rename plus every import of it, a
     notation token is a syntax-atom rewrite — and the caller states none of it.
@@ -4536,18 +4574,16 @@ private def renameAll (selector? : Option String) (renames : Array Rename)
         if code != 0 then status := code
       return status
   -- A file rename IS a module rename: the module name and the path are two spellings of one thing,
-  -- so both sides are put in the spelling `renameModule` works in.
+  -- so both sides are put in the spelling `renameModules` works in, and the batch is one group.
   | .file _ | .module _ =>
-      let mut status : UInt32 := 0
+      let asModule (name : String) : Except String String :=
+        if name.endsWith ".lean" then moduleNameOfPath name else .ok name
+      let mut pairs := #[]
       for r in renames do
-        let asModule (name : String) : Except String String :=
-          if name.endsWith ".lean" then moduleNameOfPath name else .ok name
         match asModule r.declName, asModule r.replacement with
-        | .ok oldModule, .ok newModule =>
-            let code ← renameModule oldModule newModule apply
-            if code != 0 then status := code
+        | .ok oldModule, .ok newModule => pairs := pairs.push (oldModule, newModule)
         | .error message, _ | _, .error message => IO.eprintln message; return 2
-      return status
+      renameModules pairs apply
 
 private def refactorSuggestedWarnings (selector : WarningSelector) (apply : Bool)
     (tryRemoval := false) (includeVariables := true) : IO UInt32 := do
@@ -5198,7 +5234,8 @@ private def usage : String := String.intercalate "\n" [
   "       literally writes it — `≫`, `⊆ₛ`.  Not a declaration, so the index has no row for it.",
   "",
   "query",
-  row "index [--full] [-K k=v]" "build or refresh the index: the root and every nested lake package",
+  row "index [--full] [-K k=v]" "bring the index up to date: changed modules only, every package;",
+  row "" "fails naming each module edited since its last build",
   row "uses d" "modules that use d",
   row "stmt frag" "signatures of declarations whose name has frag in it",
   row "dup [--min-nodes n]" "repeated source subtrees",
@@ -5304,7 +5341,7 @@ private def inspectOneFile (declModule declName path : String) : IO UInt32 := do
 private def inspectReport (selector? : Option String) (declName : String) : IO UInt32 := do
   let .ok declaringSource ← fileOf selector? declName | return 2
   let some moduleName ← okOr "" (moduleNameOfPath declaringSource) | return 2
-  let dbPath? ← refreshedIndex?
+  let dbPath? ← refreshedIndex? (strict := true)
   let declModule ← match dbPath? with
     | some dbPath => pure <| match (← Query.declaringModules dbPath declName)[0]? with
         | some (declaring, _) => declaring
@@ -5383,12 +5420,12 @@ def main (args : List String) : IO UInt32 := do
   | [] | ["--help"] | ["-h"] => IO.println usage; return 0
   -- The refresh imports every stale module, and `Index.run` reaches it without going through
   -- `refreshedIndex?`, so the split-part guard has to be repeated here.
-  | ["index"] => return ← if ← staleSplitParts then pure 1 else Index.run false lakeArgs
-  | ["index", "--full"] => return ← if ← staleSplitParts then pure 1 else Index.run true lakeArgs
-  -- The child half of `index` for a nested lake package; only `Index.run` calls it.
+  | ["index"] => return ← if ← staleSplitParts then pure 1 else Index.run false lakeArgs builtIn
+  | ["index", "--full"] => return ← if ← staleSplitParts then pure 1 else Index.run true lakeArgs builtIn
+  -- The child half of `Index.freshen` for a package other than the caller's (`.` is the root).
   | "index-package" :: dbPath :: pkg :: packages =>
       return ← if ← staleSplitParts then pure 1 else
-        Index.runPackage dbPath pkg (packages.toArray.map System.FilePath.mk)
+        Index.runPackage dbPath (if pkg == "." then none else some pkg) (packages.toArray.map System.FilePath.mk)
   -- The child half of the index's syntax-tree pass: elaborate `path`, print its `syntax_node`
   -- records and then its `decl_stmt_in` records (cells joined by `fieldSep`, records by
   -- `recordSep`, the two groups by `groupSep`) on stdout, and exit.  Only the index driver calls
