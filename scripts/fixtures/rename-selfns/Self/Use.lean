@@ -13,6 +13,11 @@ set_option hygiene false in
 notation "nOf(" r ")" => Self.n r
 def viaNotation {n : Nat} (r : Self.Self) : Nat := nOf(r) + n
 
+-- Here the body's `n` resolves to `Self.Self.n` in its own scope, but every use reads it as a local.
+set_option hygiene false in
+local notation "nPlus" => n + 1
+def viaLocal (n : Nat) : Nat := nPlus
+
 -- A pattern variable named like the field binds a local; it is no use of the field.
 def pat : Option Nat → Nat
   | some n => n

@@ -57,5 +57,6 @@ check "$use" 'notation "nOf(" r ")" => Self.Tab.n r'
 check "$use" 'def _root_.Self.Tab.rows (r : Self.Tab) : Nat := r.n'
 check "$use" 'def b (r : Tab) : Nat := n r + r.rows + (nub r).n'
 check "$use" 'open Lean Self in'
+check "$use" 'local notation "nPlus" => n + 1'
 
 if [ "$fail" = 0 ]; then echo "test-rename-selfns: PASS"; else echo "test-rename-selfns: FAIL"; exit 1; fi

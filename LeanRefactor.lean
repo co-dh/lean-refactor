@@ -1392,6 +1392,25 @@ private def scanFile (path moduleName : String) : IO (Except UInt32 ScannedFile)
   return .ok { source, fileMap := inputCtx.fileMap, commands := frontend.commands,
                references := liveReferences, trees, env }
 
+/-- Whether `p` sits in a template body — a quotation, notation, macro or elab — which is elaborated
+    where it is used, not in its own command's scope. -/
+private def inTemplate (scan : ScannedFile) (p : String.Pos.Raw) : Bool :=
+  match scan.commands.findSome? (syntaxAt p) with
+  | some (_, ps) => ps.any fun s => [``Lean.Parser.Term.quot, ``Lean.Parser.Command.quot,
+      ``Lean.Parser.Command.notation, ``Lean.Parser.Command.mixfix, ``Lean.Parser.Command.macro,
+      ``Lean.Parser.Command.macro_rules, ``Lean.Parser.Command.elab,
+      ``Lean.Parser.Command.elab_rules].any s.isOfKind
+  | none => false
+
+/-- Whether some macro expansion whose output names `id` has a local that shadows it — one named by a
+    prefix of `id`, as Lean's local resolution reads `n.f` as the local `n` projected. -/
+private def shadowedAtExpansion (trees : Array Elab.InfoTree) (id : Name) : Bool :=
+  trees.any fun t => t.foldInfo (init := false) fun _ info acc => acc || match info with
+    | .ofMacroExpansionInfo m => (identsIn m.output).any (·.getId == id) &&
+        (List.range id.getNumParts).any fun i =>
+          (m.lctx.findFromUserName? ((id.components.take (i + 1)).foldl Name.append .anonymous)).isSome
+    | _ => false
+
 /-- Every site in `scan` that names the CONSTANT `r.declName` — never an identifier that merely ends
     the same way, which is how `A.bar` once rewrote every use of `B.bar`:
     * the info trees' references to that constant (with `withDefinition`, its binding site too);
@@ -1435,7 +1454,11 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
       let some range := stx.getRange? | continue
       unless recorded.contains range.start.byteIdx do
         if let some c := commandCtxAt? scan.trees range.start then
-          if resolvedAt c c.env stx.getId == [old] then
+          -- An unhygienic template's identifier resolves where the template is USED, so a local of an
+          -- expansion that shadows it makes it no reference to the constant.
+          if resolvedAt c c.env stx.getId == [old] &&
+              !(inTemplate scan range.start && !c.options.getBool `hygiene true &&
+                shadowedAtExpansion scan.trees stx.getId) then
             sites := sites.push { range := ⟨scan.fileMap.utf8PosToLspPos range.start,
               scan.fileMap.utf8PosToLspPos range.stop⟩, parent? := none }
   let mut edits := #[]
@@ -1463,12 +1486,7 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
     let text := String.Pos.Raw.extract scan.source start stop
     -- A template body is elaborated where it is USED, in scopes (and, unhygienic, under locals) this
     -- site cannot see, so the only spelling its own scope vouches for there is the full name.
-    let template := match scan.commands.findSome? (syntaxAt start) with
-      | some (_, ps) => ps.any fun p => [``Lean.Parser.Term.quot, ``Lean.Parser.Command.quot,
-          ``Lean.Parser.Command.notation, ``Lean.Parser.Command.mixfix, ``Lean.Parser.Command.macro,
-          ``Lean.Parser.Command.macro_rules, ``Lean.Parser.Command.elab,
-          ``Lean.Parser.Command.elab_rules].any p.isOfKind
-      | none => false
+    let template := inTemplate scan start
     let replacement ← if template && !text.startsWith "." && !field && !underOpen then
         pure (if (siteIdent? scan.env text).any (·.1) then s!"@{new}" else toString new)
       else (spellingFor scan.trees start line old new text survivor underOpen moved nsMoves removed
