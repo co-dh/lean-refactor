@@ -1207,6 +1207,88 @@ private def namespaceEdits (scan : ScannedFile) (moves : List (Name × Name)) : 
     opens := (ctx?.map (·.openDecls)).getD opens
   return edits
 
+/-- The scope a top-level command at `p` LEFT: the outermost command context recorded there. -/
+private partial def outerCommandCtx? (trees : Array Elab.InfoTree) (p : String.Pos.Raw) :
+    Option Elab.CommandContextInfo :=
+  trees.findSome? fun
+    | .context (.commandCtx c) (.node info _) => if info.stx.getPos? == some p then some c else none
+    | .context _ t => outerCommandCtx? #[t] p
+    | _ => none
+
+/-- `open-qualify` inside one command: the namespace tokens of every `open`/`export` in `stx`, read
+    in scope `c` with the opens `d`; returns the opens that follow `stx` within its parent.  An
+    `openDecl` (and the `open` command around it) adds its opens for its later siblings — the body of
+    `open … in` — and any other node keeps its own opens to itself, as Lean's `in` does. -/
+private partial def openQualifyWalk (scan : ScannedFile) (c : Elab.CommandContextInfo) (stx : Syntax)
+    (d : List OpenDecl) : StateT (Array Edit) (Except String) (List OpenDecl) := do
+  let line (s : Syntax) := (scan.fileMap.toPosition (s.getPos?.getD 0)).line
+  let resolve (d : List OpenDecl) (id : Name) := (ResolveName.resolveNamespace c.env c.currNamespace d id).eraseDups
+  -- `_root_.n` resolves to `n` alone in every scope, so the search always ends by that spelling.
+  let spell (d : List OpenDecl) (n : Name) : Name :=
+    (((List.range n.getNumParts).reverse.map fun i => (n.components.drop i).foldl Name.append .anonymous).find?
+      (resolve d · == [n])).getD (rootNamespace ++ n)
+  let write (id : Syntax) (names : List Name) : StateT (Array Edit) (Except String) Unit := do
+    let some r := id.getRange? | throw s!"line {line id}: `{id.getId}` has no source range"
+    let text := " ".intercalate (names.map toString)
+    unless String.Pos.Raw.extract scan.source r.start r.stop == text do
+      modify (·.push { start := r.start, stop := r.stop, line := line id, replacement := text })
+  let found (d : List OpenDecl) (id : Syntax) : StateT (Array Edit) (Except String) (List Name) :=
+    match resolve d id.getId with
+    | [] => throw s!"line {line id}: `{id.getId}` names no namespace in its scope"
+    | nss => pure nss
+  if [``Lean.Parser.Command.openSimple, ``Lean.Parser.Command.openScoped].any stx.isOfKind then
+    -- `open X…` opens every interpretation in turn, each seen by what follows; `scoped` opens none.
+    let additive := stx.isOfKind ``Lean.Parser.Command.openSimple
+    let mut d := d
+    for id in identsIn stx do
+      let nss ← found d id
+      if nss.length > 1 then
+        let mut e := d
+        let mut names := #[]
+        for n in nss do
+          names := names.push (spell e n)
+          if additive then e := .simple n [] :: e
+        write id names.toList
+      if additive then d := nss.foldl (fun e n => .simple n [] :: e) d
+    return d
+  else if [``Lean.Parser.Command.openOnly, ``Lean.Parser.Command.export].any stx.isOfKind then
+    -- Each listed name comes from the one interpretation Lean's `resolveId` finds it in.
+    let (ns, ids) := if stx.isOfKind ``Lean.Parser.Command.export then (stx[1], stx[3].getArgs) else (stx[0], stx[2].getArgs)
+    let nss ← found d ns
+    if nss.length > 1 then
+      let has (n : Name) (id : Syntax) := c.env.contains (n ++ id.getId) ||
+        (resolvedAt { c with openDecls := d } c.env (n ++ id.getId)).length == 1
+      match nss.filter fun n => ids.any (has n) with
+      | [n] => write ns [spell d n]
+      | used => throw s!"line {line ns}: `{ns.getId}` takes its names from {used}, which one token \
+          cannot name; split the command by hand"
+    return d
+  else if stx.isOfKind ``Lean.Parser.Command.openHiding then
+    -- Lean demands one interpretation here (`resolveUniqueNamespace`), so the token is left as it is.
+    return (← found d stx[0]).foldl (fun e n => .simple n (stx[2].getArgs.map (·.getId)).toList :: e) d
+  else if stx.isOfKind ``Lean.Parser.Command.openRenaming then return d
+  else
+    let e ← stx.getArgs.foldlM (fun e a => openQualifyWalk scan c a e) d
+    return if [``Lean.Parser.Command.open, ``Lean.Parser.Command.openDecl].any stx.isOfKind then e else d
+
+/-- The edits of `open-qualify`: every namespace token of an `open`/`export` written as the namespaces
+    Lean opens by it (`resolveNamespace` in the scope in force there), so a later move of one of them
+    can respell it alone.  A token with several interpretations becomes one token per namespace,
+    each the shortest suffix that resolves to it alone, else `_root_.`-qualified; a token with one is
+    left alone.  A command reads the scope the command before it left, as the elaborator recorded it. -/
+private def openQualifyEdits (scan : ScannedFile) : Except String (Array Edit) := do
+  let mut prev? : Option Elab.CommandContextInfo := none
+  let mut edits := #[]
+  for cmd in scan.commands do
+    if cmd.isOfKind ``Lean.Parser.Module.header then continue
+    let some p := cmd.getPos? | continue
+    let some here := outerCommandCtx? scan.trees p
+      | throw s!"line {(scan.fileMap.toPosition p).line}: no command scope recorded"
+    let pre := prev?.getD { here with env := scan.env, currNamespace := .anonymous, openDecls := [] }
+    edits := (← (openQualifyWalk scan pre cmd pre.openDecls).run edits).2
+    prev? := some here
+  return edits
+
 /-- How the site whose text is `text` writes `new` in place of `old`.  Where the identifier resolves
     to `old` in its command's scope, the answer is asked of name resolution in that scope as the batch
     leaves it (`new` added, the old names gone, moved namespaces moved): the text itself if it already
@@ -5383,6 +5465,18 @@ private def renameVarStage (path stagePath old new : String) (class? : Option St
   IO.FS.writeFile stagePath (applyEdits source staged)
   return 0
 
+/-- The staging child of `open-qualify`: one file's `open`/`export` namespace tokens, each written as
+    the namespaces it opens (`openQualifyEdits`). -/
+private def openQualifyStage (path stagePath : String) : IO UInt32 := do
+  let .ok scan ← scanFile path (← IO.ofExcept (moduleNameOfPath path)) | return 1
+  match openQualifyEdits scan with
+  | .error e => IO.println s!"{path}: {e}"; return 1
+  | .ok edits =>
+    if edits.isEmpty then return 3
+    reportEdits path scan.source edits
+    IO.FS.writeFile stagePath (applyEdits scan.source edits)
+    return 0
+
 /-- One usage line: the command shape, then what it does, at a fixed column. -/
 private def row (cmd desc : String) : String :=
   "  " ++ cmd ++ "".pushn ' ' (max 2 (40 - cmd.length)) ++ desc
@@ -5429,6 +5523,8 @@ private def usage : String := String.intercalate "\n" [
   row "  --no-index" "find the files by elaborating them, not from the index",
   row "rename-binder d old new" "rename one bound variable of d, in its signature and its proof",
   row "rename-var old new" "rename a variable-bound binder, and its uses, repository-wide",
+  row "open-qualify" "write each open/export namespace token that names several namespaces as",
+  row "" "  one token per namespace, each spelled to name it alone (_root_. if need be)",
   row "rename-objects" "capitalise every binder that is an object of a category",
   row "  --class C" "... which is the type C has an instance for (default Cat)",
   row "  --letters s" "... only these binder letters (default abcd, the object letters)",
@@ -5803,6 +5899,11 @@ def main (args : List String) : IO UInt32 := do
       return ← stagedGlob (selector?.getD wholeRepository) s!"`{old}` renamed to `{new}`"
         (fun path stage => spawnSelf (#["rename-var-stage", path, stage, old, new] ++ childFlags))
         apply (mentioning := #[old])
+  | ["open-qualify-stage", path, stagePath] => return ← openQualifyStage path stagePath
+  -- Staged: a file's opens feed the namespaces other files open, so all are swapped in for one build.
+  | ["open-qualify"] =>
+      return ← stagedGlob (selector?.getD wholeRepository) "open tokens name the namespaces they open"
+        (fun path stage => spawnSelf #["open-qualify-stage", path, stage]) apply (mentioning := #["open", "export"])
   -- A `variable` line and every declaration under it must be renamed together, so this is a STAGED
   -- glob (all files swapped in at once, one build) rather than a file-at-a-time fork.
   | ["rename-objects"] =>

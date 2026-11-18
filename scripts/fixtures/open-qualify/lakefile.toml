@@ -1,0 +1,6 @@
+name = "openq"
+defaultTargets = ["Q"]
+
+[[lean_lib]]
+name = "Q"
+globs = ["Q.+"]
