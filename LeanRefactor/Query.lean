@@ -42,6 +42,18 @@ where name = '{Db.escaped declName}' and is_definition = 0 group by use_module o
     let n ← (row.getObjValAs? Nat "n").toOption
     pure (m, n)
 
+/-- Modules that name `declName` where no `.ilean` row says so: an identifier the info trees left
+    unrecorded resolves to it (`src_ref`, from `SyntaxRows.needRows`). -/
+public def namingModules (dbPath declName : String) : IO (Array String) :=
+  Db.queryRows dbPath s!"select distinct module as m from src_ref where name = '{Db.escaped declName}'"
+    (·.getObjValAs? String "m" |>.toOption)
+
+/-- Modules with a command inside namespace `ns` or under it, or with `ns` (or one under it) open. -/
+public def scopeModules (dbPath ns : String) : IO (Array String) :=
+  Db.queryRows dbPath s!"select distinct module as m from open_ns
+where ns = '{Db.escaped ns}' or substr(ns, 1, {ns.utf8ByteSize + 1}) = '{Db.escaped ns}.'"
+    (·.getObjValAs? String "m" |>.toOption)
+
 /-- What each declaration whose user-facing name contains `fragment` SAYS: its name, the source path
     and 1-based line of that name, and the signature as the source spells it.
 

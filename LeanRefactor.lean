@@ -21,7 +21,7 @@ the requested argument is absent, or an original source range is unavailable.  I
 fall back to textual matching.
 -/
 
-open Lean Lean.Parser Lean.Server LeanRefactor.Fork LeanRefactor.SyntaxQuery
+open Lean Lean.Parser Lean.Server LeanRefactor.Fork LeanRefactor.SyntaxQuery LeanRefactor.Elaborate
 open LeanRefactor.Index (nestedPackages packageOf)
 
 namespace LeanRefactor
@@ -1048,55 +1048,12 @@ private def termInfos (trees : Array Elab.InfoTree) : Array (Elab.ContextInfo ×
       | .ofTermInfo ti => acc.push (ci, ti)
       | _ => acc) acc
 
-/-- The scope `p`'s command was elaborated in: its environment, namespace and `open`s, which the
-    end-of-file state has already popped.  The innermost command holding `p` counts: `open N in cmd`
-    elaborates `cmd` as a command of its own with `N` open, which the outer command has popped. -/
-private partial def commandCtxAt? (trees : Array Elab.InfoTree) (p : String.Pos.Raw) :
-    Option Elab.CommandContextInfo :=
-  trees.findSome? fun
-    | .context (.commandCtx c) (.node info children) =>
-      info.stx.getRange?.bind fun r =>
-        if r.start ≤ p && p < r.stop then (commandCtxAt? children.toArray p).orElse fun _ => some c else none
-    | .context _ t => commandCtxAt? #[t] p
-    | .node _ children => commandCtxAt? children.toArray p
-    | _ => none
-
-/-- The global constants `id` names in `c`'s scope over `env`, by the names their sources declare
-    them by (a `private` one's, not its `_private` mangling); a reading that leaves trailing
-    components as projections is not a name for a constant. -/
-private def resolvedAt (c : Elab.CommandContextInfo) (env : Environment) (id : Name) : List Name :=
-  (ResolveName.resolveGlobalName env c.options c.currNamespace c.openDecls id).filterMap fun
-    | (n, []) => some ((privateToUserName? n).getD n) | _ => none
-
 /-- The identifier a site's text is, read by the term parser, and whether it is `@`-explicit. -/
 private def siteIdent? (env : Environment) (text : String) : Option (Bool × Name) := do
   let stx ← (Parser.runParserCategory env `term text).toOption
   if stx.isIdent then return (false, stx.getId)
   if stx.isOfKind ``Lean.Parser.Term.explicit && stx[1].isIdent then return (true, stx[1].getId)
   none
-
-private partial def identsIn (stx : Syntax) : Array Syntax :=
-  (if stx.isIdent then #[stx] else #[]) ++ stx.getArgs.flatMap identsIn
-
-/-- The identifiers of `stx` in a slot that can REFER to a declaration.  The grammar has slots whose
-    identifier is a KEY into something else — `(Q := e)` names a binder of the callee, `{ Q := e }`
-    and `s with Q := e` a field of the structure — so resolving that text in scope finds whatever
-    unrelated constant happens to be called `Q`.  The value `e` in each is still a term. -/
-private partial def referenceIdents (stx : Syntax) : Array Syntax :=
-  if stx.isIdent then #[stx]
-  else if stx.isOfKind ``Lean.Parser.Term.namedArgument then referenceIdents stx[3]
-  else if stx.isOfKind ``Lean.Parser.Term.structInstLVal then
-    -- Only an array index `[i]` in a field path is a term; every name in it is a field.
-    (stx[1].getArgs.filter (·.isOfKind ``Lean.Parser.Term.structInstArrayRef)).flatMap referenceIdents
-  -- A namespace slot names a namespace even where a constant of that name exists (`namespaceEdits`).
-  else if [``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section, ``Lean.Parser.Command.end,
-      ``Lean.Parser.Command.openSimple, ``Lean.Parser.Command.openScoped].any stx.isOfKind then #[]
-  else if [``Lean.Parser.Command.openOnly, ``Lean.Parser.Command.openHiding].any stx.isOfKind then
-    referenceIdents stx[2]
-  -- `open N renaming a → b`: `b` is the name being introduced, not a reference.
-  else if stx.isOfKind ``Lean.Parser.Command.openRenaming then stx[2].getSepArgs.flatMap (referenceIdents ·[0])
-  else if stx.isOfKind ``Lean.Parser.Command.export then referenceIdents stx[3]
-  else stx.getArgs.flatMap referenceIdents
 
 /-- The namespace slots of every `open`/`export` in `stx`, each with whether it is an `open N₁ N₂ …`,
     which may open several namespaces per identifier and needs none of those already open. -/
@@ -1429,10 +1386,6 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
   let defs := sitesNamed scan.references r.declName (·.definition?.toArray)
   let defStarts := defs.map fun d => (scan.fileMap.lspPosToUtf8Pos d.range.start).byteIdx
   let mut sites := sitesNamed scan.references r.declName (·.usages)
-  let mut recorded : Std.HashSet Nat := {}
-  for (_, info) in scan.references do
-    for loc in info.usages ++ info.definition?.toArray do
-      recorded := recorded.insert (scan.fileMap.lspPosToUtf8Pos loc.range.start).byteIdx
   if withDefinition then
     sites := sites ++ defs
     -- Inside the declaring command a structure's laws see the field as the local the structure
@@ -1449,18 +1402,15 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
         if cr.start ≤ r.start && r.stop ≤ cr.stop && (ti.lctx.find? id).any (·.userName == field) then
           sites := sites.push { range := ⟨scan.fileMap.utf8PosToLspPos r.start,
             scan.fileMap.utf8PosToLspPos r.stop⟩, parent? := none }
-  for cmd in scan.commands do
-    for stx in referenceIdents cmd do
-      let some range := stx.getRange? | continue
-      unless recorded.contains range.start.byteIdx do
-        if let some c := commandCtxAt? scan.trees range.start then
-          -- An unhygienic template's identifier resolves where the template is USED, so a local of an
-          -- expansion that shadows it makes it no reference to the constant.
-          if resolvedAt c c.env stx.getId == [old] &&
-              !(inTemplate scan range.start && !c.options.getBool `hygiene true &&
-                shadowedAtExpansion scan.trees stx.getId) then
-            sites := sites.push { range := ⟨scan.fileMap.utf8PosToLspPos range.start,
-              scan.fileMap.utf8PosToLspPos range.stop⟩, parent? := none }
+  for (stx, c) in unrecordedIdents scan.fileMap scan.references scan.trees scan.commands do
+    let some range := stx.getRange? | continue
+    -- An unhygienic template's identifier resolves where the template is USED, so a local of an
+    -- expansion that shadows it makes it no reference to the constant.
+    if resolvedAt c c.env stx.getId == [old] &&
+        !(inTemplate scan range.start && !c.options.getBool `hygiene true &&
+          shadowedAtExpansion scan.trees stx.getId) then
+      sites := sites.push { range := ⟨scan.fileMap.utf8PosToLspPos range.start,
+        scan.fileMap.utf8PosToLspPos range.stop⟩, parent? := none }
   let mut edits := #[]
   let infos := termInfos scan.trees
   for site in sites do
@@ -1736,21 +1686,19 @@ private def refreshedIndex? (strict := false) : IO (Option String) := do
 /-- The files a rename of `declNames` can edit, read off the index instead of elaborating every file
     whose text holds the short name — measured on a two-name rename, 46 of 76 such files (61% of the
     bytes) were elaborated only to report "no reference".  A module the index covers is staged when
-    * it records a use of a name, declares it, or depends on it without naming it (`uses`); or
-    * it has an identifier leaf with the short name as a component at a position where no reference
-      was recorded: `renameEdits` resolves such identifiers itself (`unfold`'s arguments), and only
-      an elaboration can say what they resolve to.  Mirroring that clause is what keeps the index
-      from missing a site the elaboration would have edited.
+    its rows say `renameEdits` or `namespaceEdits` has something to do there:
+    * it records a use of a name (`use_site`), declares it, or depends on it without naming it;
+    * an identifier the info trees left unrecorded resolves to a name (`src_ref`: `unfold`'s
+      arguments, template bodies — the third clause of `renameEdits`, resolved at extraction);
+    * a namespace the batch moves (a renamed name that prefixes another) is in force (`open_ns`).
+    Text says nothing about a covered module: a local `n` and a field `x.n` hold the short name of
+    `S.n` as text, and the elaboration that recorded them already said what they are.
     A file the index cannot speak for — never built, its source newer than its `.ilean`, or no
     syntax rows — keeps the text filter, which over-selects but never misses. -/
 private def indexedFiles (dbPath pattern : String) (declNames : Array String) : IO (Array String) := do
   let matched ← selectedFiles pattern
   if matched.isEmpty then return matched
-  -- `toName` is the reader the identifier leaves go through below, so both sides unescape alike.
-  let lastNames := declNames.map fun d =>
-    match (match d.toName with | .anonymous => parseName d | n => n) with
-    | .str _ s => s | _ => d
-  let lastIds := lastNames.map Name.mkSimple
+  let lastNames : Array String := declNames.map fun d => match parseName d with | .str _ s => s | _ => d
   let mentions (source : String) := lastNames.any fun last => source.contains last
   let sources ← Query.moduleSources dbPath
   let mut named : Std.HashSet String := {}
@@ -1758,9 +1706,13 @@ private def indexedFiles (dbPath pattern : String) (declNames : Array String) : 
     for (m, _) in ← Query.useModules dbPath d do named := named.insert m
     for (m, _) in ← Query.declaringModules dbPath d do named := named.insert m
     for m in ← Query.silentDependents dbPath d do named := named.insert m
+    for m in ← Query.namingModules dbPath d do named := named.insert m
+    -- `batchRenameEdits`' `nsMoves`, over-approximated: the replacement is not needed to know WHICH files.
+    if declNames.any fun e => e != d && (parseName d).isPrefixOf (parseName e) then
+      for m in ← Query.scopeModules dbPath d do named := named.insert m
   let mut byIndex := #[]
   let mut byText := #[]
-  let mut candidates : Array (String × String × String) := #[]
+  let mut unrowed : Array (String × String) := #[]
   for path in matched do
     let covered ← match moduleNameOfPath path with
       | .ok m => pure (if sources.contains m && (← builtFromSource path) then some m else none)
@@ -1769,42 +1721,20 @@ private def indexedFiles (dbPath pattern : String) (declNames : Array String) : 
     | none => if mentions (← IO.FS.readFile path) then byText := byText.push path
     | some m =>
       if named.contains m then byIndex := byIndex.push path
-      else
-        -- An identifier naming the short name holds it as text, so the text is a sound prefilter.
-        let source ← IO.FS.readFile path
-        if mentions source then candidates := candidates.push (path, m, source)
-  let mut byIdent := #[]
-  unless candidates.isEmpty do
-    let list := String.intercalate ", " (candidates.toList.map fun (_, m, _) => s!"'{Db.escaped m}'")
-    let shortest := lastNames.foldl (fun k s => min k s.utf8ByteSize) (lastNames.foldl (· + ·.utf8ByteSize) 0)
+      else unrowed := unrowed.push (path, m)
+  -- A covered module without syntax rows has no `src_ref`/`open_ns` either: the index cannot speak for it.
+  unless unrowed.isEmpty do
+    let list := String.intercalate ", " (unrowed.toList.map fun (_, m) => s!"'{Db.escaped m}'")
     let withRows ← Db.queryRows dbPath s!"select m.name as m from module m where m.name in ({list})
 and exists (select 1 from syntax_node n where n.module = m.id)" (·.getObjValAs? String "m" |>.toOption)
-    let idents ← Db.queryRows dbPath s!"select m.name as m, n.b0 as b0, n.b1 as b1 from syntax_node n
-join module m on m.id = n.module join syntax_kind k on k.id = n.kind
-where k.name = 'ident' and n.b1 - n.b0 >= {shortest} and m.name in ({list})" fun row => do
-      pure ((← (row.getObjValAs? String "m").toOption), (← (row.getObjValAs? Nat "b0").toOption),
-        (← (row.getObjValAs? Nat "b1").toOption))
-    let recorded ← Db.queryRows dbPath s!"select use_module as m, l1, c1 from use_site
-where use_module in ({list})" fun row => do
-      pure ((← (row.getObjValAs? String "m").toOption), (← (row.getObjValAs? Nat "l1").toOption),
-        (← (row.getObjValAs? Nat "c1").toOption))
-    let recordedAt : Std.HashSet (String × Nat × Nat) := recorded.foldl (·.insert ·) {}
-    let identsOf : Std.HashMap String (Array (Nat × Nat)) := idents.foldl
-      (fun map (m, b0, b1) => map.insert m ((map.getD m #[]).push (b0, b1))) {}
-    for (path, m, source) in candidates do
-      unless withRows.contains m do byText := byText.push path; continue
-      let fileMap := FileMap.ofString source
-      let unrecorded := (identsOf.getD m #[]).any fun (b0, b1) =>
-        let n := (String.Pos.Raw.extract source ⟨b0⟩ ⟨b1⟩).toName
-        let p := fileMap.utf8PosToLspPos ⟨b0⟩
-        -- An identifier `toName` cannot read is kept: an unreadable name is no evidence of absence.
-        (n.isAnonymous || n.components.any (lastIds.contains ·)) && !recordedAt.contains (m, p.line, p.character)
-      if unrecorded then byIdent := byIdent.push path
-  let keep : Std.HashSet String := (byIndex ++ byIdent ++ byText).foldl (·.insert ·) {}
+    for (path, m) in unrowed do
+      unless withRows.contains m do
+        if mentions (← IO.FS.readFile path) then byText := byText.push path
+  let keep : Std.HashSet String := (byIndex ++ byText).foldl (·.insert ·) {}
   let selected := matched.filter keep.contains
   IO.println s!"staging {selected.size} of {matched.size} file(s) matching `{pattern}`: {byIndex.size} \
-    the index records a use, declaration or dependency in, {byIdent.size} with an identifier the index \
-    recorded no reference for, {byText.size} by text (not covered by the index: unbuilt or edited since)"
+    the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, \
+    {byText.size} by text (not covered by the index: unbuilt, edited since, or no syntax rows)"
   if selected.isEmpty then
     IO.eprintln s!"no file matching `{pattern}` refers to {String.intercalate ", " declNames.toList}"
   return selected

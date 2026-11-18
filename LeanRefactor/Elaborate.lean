@@ -140,4 +140,69 @@ public def frontendOf (path source : String) (mainModule : Name)
     if done || stop st.commandState.env then break
   return .ok (inputCtx, env, st)
 
+/-! ## The identifiers an elaboration left unrecorded
+
+`rename` (`renameEdits`) and the index (`SyntaxRows`) both read them, so they are defined once: the
+index records what each resolves to, and a rename stages a file by that record instead of by text. -/
+
+/-- The scope `p`'s command was elaborated in: its environment, namespace and `open`s, which the
+    end-of-file state has already popped.  The innermost command holding `p` counts: `open N in cmd`
+    elaborates `cmd` as a command of its own with `N` open, which the outer command has popped. -/
+public partial def commandCtxAt? (trees : Array Elab.InfoTree) (p : String.Pos.Raw) :
+    Option Elab.CommandContextInfo :=
+  trees.findSome? fun
+    | .context (.commandCtx c) (.node info children) =>
+      info.stx.getRange?.bind fun r =>
+        if r.start ≤ p && p < r.stop then (commandCtxAt? children.toArray p).orElse fun _ => some c else none
+    | .context _ t => commandCtxAt? #[t] p
+    | .node _ children => commandCtxAt? children.toArray p
+    | _ => none
+
+/-- The global constants `id` names in `c`'s scope over `env`, by the names their sources declare
+    them by (a `private` one's, not its `_private` mangling); a reading that leaves trailing
+    components as projections is not a name for a constant. -/
+public def resolvedAt (c : Elab.CommandContextInfo) (env : Environment) (id : Name) : List Name :=
+  (ResolveName.resolveGlobalName env c.options c.currNamespace c.openDecls id).filterMap fun
+    | (n, []) => some ((privateToUserName? n).getD n) | _ => none
+
+public partial def identsIn (stx : Syntax) : Array Syntax :=
+  (if stx.isIdent then #[stx] else #[]) ++ stx.getArgs.flatMap identsIn
+
+/-- The identifiers of `stx` in a slot that can REFER to a declaration.  The grammar has slots whose
+    identifier is a KEY into something else — `(Q := e)` names a binder of the callee, `{ Q := e }`
+    and `s with Q := e` a field of the structure — so resolving that text in scope finds whatever
+    unrelated constant happens to be called `Q`.  The value `e` in each is still a term. -/
+public partial def referenceIdents (stx : Syntax) : Array Syntax :=
+  if stx.isIdent then #[stx]
+  else if stx.isOfKind ``Lean.Parser.Term.namedArgument then referenceIdents stx[3]
+  else if stx.isOfKind ``Lean.Parser.Term.structInstLVal then
+    -- Only an array index `[i]` in a field path is a term; every name in it is a field.
+    (stx[1].getArgs.filter (·.isOfKind ``Lean.Parser.Term.structInstArrayRef)).flatMap referenceIdents
+  -- A namespace slot names a namespace even where a constant of that name exists (`namespaceEdits`).
+  else if [``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section, ``Lean.Parser.Command.end,
+      ``Lean.Parser.Command.openSimple, ``Lean.Parser.Command.openScoped].any stx.isOfKind then #[]
+  else if [``Lean.Parser.Command.openOnly, ``Lean.Parser.Command.openHiding].any stx.isOfKind then
+    referenceIdents stx[2]
+  -- `open N renaming a → b`: `b` is the name being introduced, not a reference.
+  else if stx.isOfKind ``Lean.Parser.Command.openRenaming then stx[2].getSepArgs.flatMap (referenceIdents ·[0])
+  else if stx.isOfKind ``Lean.Parser.Command.export then referenceIdents stx[3]
+  else stx.getArgs.flatMap referenceIdents
+
+/-- Every identifier of `commands` in a reference slot that no reference of `refs` (constant OR local)
+    starts at — `unfold`'s arguments, template bodies, `open … (x)` lists — with its command's scope.
+    A local is recorded, so `fun n => n` is not here however many constants end in `n`. -/
+public def unrecordedIdents (fileMap : FileMap) (refs : Lsp.ModuleRefs) (trees : Array Elab.InfoTree)
+    (commands : Array Syntax) : Array (Syntax × Elab.CommandContextInfo) := Id.run do
+  let mut recorded : Std.HashSet Nat := {}
+  for (_, info) in refs do
+    for loc in info.usages ++ info.definition?.toArray do
+      recorded := recorded.insert (fileMap.lspPosToUtf8Pos loc.range.start).byteIdx
+  let mut out := #[]
+  for cmd in commands do
+    for stx in referenceIdents cmd do
+      let some range := stx.getRange? | continue
+      unless recorded.contains range.start.byteIdx do
+        if let some c := commandCtxAt? trees range.start then out := out.push (stx, c)
+  return out
+
 end LeanRefactor.Elaborate

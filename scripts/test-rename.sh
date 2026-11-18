@@ -18,7 +18,7 @@ cd "$work"
 "$root/scripts/cap" lake build -q Fix
 out=$("$root/scripts/lean-refactor" rename Fix.Alg.PowerAllegory.powerObj Fix.Alg.PowerAllegory.P --apply)
 echo "$out"
-base=$(cat Fix/Base.lean); use=$(cat Fix/Use.lean); short=$(cat Fix/Short.lean)
+base=$(cat Fix/Base.lean); use=$(cat Fix/Use.lean); short=$(cat Fix/Short.lean); macro=$(cat Fix/Macro.lean)
 
 fail=0
 check() {
@@ -38,5 +38,10 @@ check "$use" 'def otherDotted (h : HasPowerObject α) : α := h.powerObj a'
 check "$use" 'def otherQualified (h : HasPowerObject α) : α := HasPowerObject.powerObj h a'
 check "$short" 'def opened : α := P a'
 check "$short" 'def full : α := Fix.Alg.PowerAllegory.P a'
+# (d) staging reads the index, not the text: `Unrelated` holds `powerObj` only as a local and as the
+# other class's field, so it is not staged; `Macro` names the field only inside a quotation, which no
+# `.ilean` row records, so it is staged from what the index resolved that identifier to.
+check "$macro" 'macro "pw" : term => `(Fix.Alg.PowerAllegory.P)'
+check "$out" 'staging 4 of 5 file(s)'
 
 if [ "$fail" = 0 ]; then echo "test-rename: PASS"; else echo "test-rename: FAIL"; exit 1; fi

@@ -144,8 +144,14 @@ private def ancestors : Name → List Name
     And `open N` needs a module declaring `N`: the namespaces come from each info node's
     `ContextInfo.openDecls` — Lean's own resolution, so a namespace-relative `open` is already the
     full name — plus the final scopes, for an `open` no later node sits under.  A namespace has no
-    single home, so every module declaring it is a row: a constant under it, or its registration. -/
-private def needRows (moduleName : String) (cmd : Elab.Command.State) : Array String × Array String :=
+    single home, so every module declaring it is a row: a constant under it, or its registration.
+    Both sets are what a rename reads to stage a file without elaborating it, so they are complete:
+    * `src_ref` also has what each `unrecordedIdents` identifier resolves to in its command's scope —
+      `renameEdits` edits such an identifier, and no `.ilean` row says the file names it;
+    * `open_ns` also has the namespace each command is IN (`namespace N` puts `N` in force without
+      an `open`), which a batch that moves a namespace respells (`namespaceEdits`). -/
+private def needRows (moduleName : String) (cmd : Elab.Command.State)
+    (unrecorded : Array (Syntax × Elab.CommandContextInfo)) : Array String × Array String :=
   Id.run do
   let env := cmd.env
   let modOf (n : Name) : Name := match env.getModuleIdxFor? n with
@@ -157,7 +163,12 @@ private def needRows (moduleName : String) (cmd : Elab.Command.State) : Array St
     let cs := match info with
       | .ofTermInfo ti => match ti.expr with | .const n _ => cs.insert n | _ => cs
       | _ => cs
+    let os := if ci.currNamespace.isAnonymous then os else os.insert ci.currNamespace
     (cs, simple os ci.openDecls)) acc) ((∅ : NameSet), (∅ : NameSet))
+  -- Raw names, not `resolvedAt`'s user names: `modOf` and the `.const` rows above key on the raw one.
+  let consts := unrecorded.foldl (init := consts) fun cs (stx, c) =>
+    (ResolveName.resolveGlobalName c.env c.options c.currNamespace c.openDecls stx.getId).foldl
+      (fun cs (n, projs) => if projs.isEmpty then cs.insert n else cs) cs
   let opened := cmd.scopes.foldl (fun s sc => simple s sc.openDecls) opened
   let refs := consts.toArray.filterMap fun n =>
     (env.getModuleIdxFor? n).map fun _ => Db.row #[moduleName, toString n, toString (modOf n)]
@@ -193,7 +204,10 @@ public def ofFile (path moduleName : String) : IO Rows := do
     let pos := inputCtx.fileMap.utf8PosToLspPos s.name
     Db.row #[moduleName, toString pos.line, toString pos.character,
              String.Pos.Raw.extract source s.b0 s.b1]
+  let trees := frontend.commandState.infoState.trees.toArray
+  let (references, _) ← (Server.findModuleRefs inputCtx.fileMap trees).toLspModuleRefs
   let (refs, opens) := needRows moduleName frontend.commandState
+    (Elaborate.unrecordedIdents inputCtx.fileMap references trees frontend.commands)
   return { stmts, refs, opens, nodes := (nodesOfCommands frontend.commands).map (fun n =>
     Db.row #[moduleName, toString n.id, toString n.parent, n.kind, toString n.b0, toString n.b1,
              Db.cell n.hash, toString n.nodes]) }
