@@ -1295,27 +1295,33 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw) (
     if sameNs then return at_ (new.updatePrefix id.getPrefix)
     .error s!"line {line}: `{text}` is not a global name for `{old}`, so it can only keep its \
       qualifier, and `{new}` is in another namespace"
-  -- A rename's `new` must not exist yet and is added to resolve against; a collapse's survivor
-  -- must already be in scope at the site, or the rewritten use could not elaborate.
-  let added := c.env.addDeclCore 0
-    (.axiomDecl { name := new, levelParams := [], type := .sort .zero, isUnsafe := false }) none (doCheck := false)
+  -- The batch is ONE simultaneous substitution: afterwards the names are those it does not rename away
+  -- plus every target, so a target that is another pair's source (a swap, a cycle, a chain) is free.
+  let targets := new :: moved.map (·.2)
   -- a `private` survivor, or a `private` name already taken, is in the environment by its mangling
-  let declared := c.env.contains new || c.env.contains (mkPrivateName c.env new)
+  let present (env : Environment) (n : Name) := env.contains n || env.contains (mkPrivateName env n)
+  let declared := present c.env new
+  -- A rename's targets are added to resolve against, each only if absent: adding a constant the file
+  -- already declares panics in Lean's `AsyncConsts.add`.  A collapse's survivor must already be in scope.
   let env ← if survivor then
       if declared then pure c.env
       else .error s!"line {line}: the survivor `{new}` is not in scope here"
-    else if declared then .error s!"line {line}: `{new}` is already declared"
-    else match added with
-      | Except.ok env => pure env
-      | .error _ => .error s!"line {line}: cannot add `{new}` to the scope there to resolve against"
+    else if declared && !removed.contains new then .error s!"line {line}: `{new}` is already declared"
+    else targets.foldlM (init := c.env) fun env t => if present env t then pure env else
+      match env.addDeclCore 0
+          (.axiomDecl { name := t, levelParams := [], type := .sort .zero, isUnsafe := false }) none (doCheck := false) with
+      | .ok env => pure env
+      | .error _ => .error s!"line {line}: cannot add `{t}` to the scope there to resolve against"
   let comps := new.components
   let suffixes := (List.range comps.length).reverse.map fun i => (comps.drop i).foldl Name.append .anonymous
-  -- Each candidate is resolved in the scope as the batch leaves it: namespaces moved, `removed` gone.
+  -- Each candidate is resolved in the scope as the batch leaves it: namespaces moved, `removed` gone
+  -- unless the batch renames something onto it.
   let after := movedScope nsMoves c
   -- A local whose name is a prefix of the candidate shadows every global (`resolveLocalName` runs first).
   let shadowed (n : Name) := (List.range n.getNumParts).any fun i =>
     (lctx.findFromUserName? ((n.components.take (i + 1)).foldl Name.append .anonymous)).isSome
-  let resolves (n : Name) := !shadowed n && (resolvedAt after env n).filter (fun r => !removed.contains r) == [new]
+  let resolves (n : Name) := !shadowed n &&
+    (resolvedAt after env n).filter (fun r => !removed.contains r || targets.contains r) == [new]
   let candidates := id :: (if sameNs then [new.updatePrefix id.getPrefix] else []) ++ suffixes
   match candidates.find? resolves with
   | some n => return at_ n

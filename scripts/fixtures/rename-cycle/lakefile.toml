@@ -1,0 +1,6 @@
+name = "cyc"
+defaultTargets = ["Cyc"]
+
+[[lean_lib]]
+name = "Cyc"
+globs = ["Cyc.+"]
