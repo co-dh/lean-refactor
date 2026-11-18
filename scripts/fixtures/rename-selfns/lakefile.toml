@@ -1,0 +1,6 @@
+name = "selfns"
+defaultTargets = ["Self"]
+
+[[lean_lib]]
+name = "Self"
+globs = ["Self.+"]

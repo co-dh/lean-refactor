@@ -1049,12 +1049,16 @@ private def termInfos (trees : Array Elab.InfoTree) : Array (Elab.ContextInfo ×
       | _ => acc) acc
 
 /-- The scope `p`'s command was elaborated in: its environment, namespace and `open`s, which the
-    end-of-file state has already popped. -/
-private def commandCtxAt? (trees : Array Elab.InfoTree) (p : String.Pos.Raw) :
+    end-of-file state has already popped.  The innermost command holding `p` counts: `open N in cmd`
+    elaborates `cmd` as a command of its own with `N` open, which the outer command has popped. -/
+private partial def commandCtxAt? (trees : Array Elab.InfoTree) (p : String.Pos.Raw) :
     Option Elab.CommandContextInfo :=
   trees.findSome? fun
-    | .context (.commandCtx c) (.node info _) =>
-      info.stx.getRange?.bind fun r => if r.start ≤ p && p < r.stop then some c else none
+    | .context (.commandCtx c) (.node info children) =>
+      info.stx.getRange?.bind fun r =>
+        if r.start ≤ p && p < r.stop then (commandCtxAt? children.toArray p).orElse fun _ => some c else none
+    | .context _ t => commandCtxAt? #[t] p
+    | .node _ children => commandCtxAt? children.toArray p
     | _ => none
 
 /-- The global constants `id` names in `c`'s scope over `env`, by the names their sources declare
@@ -1084,26 +1088,147 @@ private partial def referenceIdents (stx : Syntax) : Array Syntax :=
   else if stx.isOfKind ``Lean.Parser.Term.structInstLVal then
     -- Only an array index `[i]` in a field path is a term; every name in it is a field.
     (stx[1].getArgs.filter (·.isOfKind ``Lean.Parser.Term.structInstArrayRef)).flatMap referenceIdents
+  -- A namespace slot names a namespace even where a constant of that name exists (`namespaceEdits`).
+  else if [``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section, ``Lean.Parser.Command.end,
+      ``Lean.Parser.Command.openSimple, ``Lean.Parser.Command.openScoped].any stx.isOfKind then #[]
+  else if [``Lean.Parser.Command.openOnly, ``Lean.Parser.Command.openHiding].any stx.isOfKind then
+    referenceIdents stx[2]
+  -- `open N renaming a → b`: `b` is the name being introduced, not a reference.
+  else if stx.isOfKind ``Lean.Parser.Command.openRenaming then stx[2].getSepArgs.flatMap (referenceIdents ·[0])
+  else if stx.isOfKind ``Lean.Parser.Command.export then referenceIdents stx[3]
   else stx.getArgs.flatMap referenceIdents
 
+/-- The namespace slots of every `open`/`export` in `stx`, each with whether it is an `open N₁ N₂ …`,
+    which may open several namespaces per identifier and needs none of those already open. -/
+private partial def namespaceSlots (stx : Syntax) : Array (Array Syntax × Bool) :=
+  if stx.isOfKind ``Lean.Parser.Command.openSimple then #[(identsIn stx, true)]
+  else if stx.isOfKind ``Lean.Parser.Command.openScoped then #[(identsIn stx, false)]
+  else if [``Lean.Parser.Command.openOnly, ``Lean.Parser.Command.openHiding,
+      ``Lean.Parser.Command.openRenaming].any stx.isOfKind then #[(#[stx[0]], false)]
+  else if stx.isOfKind ``Lean.Parser.Command.export then #[(#[stx[1]], false)]
+  else stx.getArgs.flatMap namespaceSlots
+
+/-- `φ`: where the batch's namespace moves `(old, new)` put `n`; the longest moved prefix wins. -/
+private def movedName (moves : List (Name × Name)) (n : Name) : Name :=
+  match (moves.filter (·.1.isPrefixOf n)).foldl (init := none) fun b m =>
+      if b.any (·.1.getNumParts ≥ m.1.getNumParts) then b else some m with
+  | some (o, w) => n.replacePrefix o w
+  | none => n
+
+/-- `c` as it reads once the batch has moved its namespaces: `namespaceEdits` respells every header
+    and `open` to the moved names, so the scope's namespace and opens move with them. -/
+private def movedOpens (moves : List (Name × Name)) (opens : List OpenDecl) : List OpenDecl :=
+  opens.map fun
+    | .simple ns ex => .simple (movedName moves ns) ex
+    | .explicit id d => .explicit id (movedName moves d)
+
+private def movedScope (moves : List (Name × Name)) (c : Elab.CommandContextInfo) : Elab.CommandContextInfo :=
+  { c with currNamespace := movedName moves c.currNamespace, openDecls := movedOpens moves c.openDecls }
+
+/-- `ResolveName.resolveNamespace` once the namespaces of `moves` have moved: a moved namespace no
+    longer exists and its image does.  Lean's procedure is restated because it reads `isNamespace` off
+    an `Environment`, which cannot have a namespace taken out. -/
+private def namespacesAfter (env : Environment) (moves : List (Name × Name)) (ns : Name)
+    (opens : List OpenDecl) (id : Name) : List Name :=
+  let isNs (n : Name) := !moves.any (·.1.isPrefixOf n) && (env.isNamespace n ||
+    moves.any fun (o, w) => w.isPrefixOf n && env.isNamespace (n.replacePrefix w o))
+  let rec scope : Name → Option Name
+    | s@(.str p _) => if isNs (s ++ id) then some (s ++ id) else scope p
+    | .anonymous => let n := id.replacePrefix rootNamespace .anonymous; if isNs n then some n else none
+    | .num .. => none
+  (scope ns).toList ++ opens.filterMap fun
+    | .simple o ex => if isNs (o ++ id) && !ex.contains id then some (o ++ id) else none
+    | _ => none
+
+/-- The edits that move the batch's namespaces `moves` through the file's NAMESPACE slots, which name
+    a namespace and never a constant:
+    * `namespace X` in scope `C` declares `C ++ X`; it is respelled to declare `φ(C ++ X)` inside
+      `φ(C)`, and its `end` follows it off the scope stack Lean checks `end` against;
+    * an `open`/`export` identifier opens what `resolveNamespace` finds in the scope BEFORE it — the
+      opens of the commands above and of the identifiers to its left — and is respelled when, after
+      the move, it would not open the moved images of those: by the shortest name of each image that
+      is not already open, and nothing else. -/
+private def namespaceEdits (scan : ScannedFile) (moves : List (Name × Name)) : Except String (Array Edit) := do
+  if moves.isEmpty then return #[]
+  let lineOf (p : String.Pos.Raw) := (scan.fileMap.toPosition p).line
+  let mut edits : Array Edit := #[]
+  let push (edits : Array Edit) (stx : Syntax) (r : String) : Array Edit := Id.run do
+    let some range := stx.getRange? | return edits
+    if String.Pos.Raw.extract scan.source range.start range.stop == r then return edits
+    edits.push { start := range.start, stop := range.stop, line := lineOf range.start, replacement := r }
+  -- (namespace?, header component, its moved spelling); `opens` is the scope after the last command
+  let mut scopes : Array (Bool × Name × Name) := #[]
+  let mut opens : List OpenDecl := []
+  for cmd in scan.commands do
+    let some p := cmd.getPos? | continue
+    let currNs := scopes.foldl (fun n (isNs, h, _) => if isNs then n ++ h else n) .anonymous
+    let ctx? := commandCtxAt? scan.trees p
+    let env := (ctx?.map (·.env)).getD scan.env
+    let header := (identsIn cmd)[0]?
+    if cmd.isOfKind ``Lean.Parser.Command.namespace then
+      let x := cmd[1].getId
+      let (c', n') := (movedName moves currNs, movedName moves (currNs ++ x))
+      let x' := n'.replacePrefix c' .anonymous
+      unless c'.isPrefixOf n' && x'.getNumParts == x.getNumParts do
+        throw s!"line {lineOf p}: `namespace {x}` declares `{currNs ++ x}`, which moves to `{n'}`: \
+          not a header of {x.getNumParts} component(s) inside `{c'}`"
+      scopes := scopes ++ (x.components.zip x'.components).toArray.map fun (a, b) => (true, a, b)
+      edits := push edits cmd[1] x'.toString
+    else if cmd.isOfKind ``Lean.Parser.Command.section then
+      scopes := scopes ++ ((header.map (·.getId.components)).getD [.anonymous]).toArray.map fun h => (false, h, h)
+    else if cmd.isOfKind ``Lean.Parser.Command.end then
+      let k := (header.map (·.getId.getNumParts)).getD 1
+      let x' := (scopes.extract (scopes.size - k) scopes.size).foldl (fun n (_, _, b) => n ++ b) .anonymous
+      scopes := scopes.extract 0 (scopes.size - k)
+      if let some h := header then edits := push edits h x'.toString
+    let c' := movedName moves currNs
+    for (idents, additive) in namespaceSlots cmd do
+      let mut decls := opens
+      for id in idents do
+        let found := ResolveName.resolveNamespace env currNs decls id.getId
+        let target := (found.map (movedName moves)).eraseDups
+        let after := movedOpens moves decls
+        let already := if additive then after.filterMap (fun | .simple n [] => some n | _ => none) else []
+        -- Opening a namespace that encloses the scope adds no name, so one is never an unwanted extra.
+        let fits (must : List Name) (r : List Name) := must.all r.contains &&
+          r.all fun n => target.contains n || already.contains n || n.isPrefixOf c'
+        let need := target.filter (!already.contains ·)
+        unless fits need (namespacesAfter env moves c' after id.getId) do
+          let spell (n : Name) := ((List.range n.getNumParts).reverse.map fun i =>
+            (n.components.drop i).foldl Name.append .anonymous).find? fun s => fits [n] (namespacesAfter env moves c' after s)
+          match need.mapM spell with
+          | some names@(_ :: _) =>
+            unless additive || names.length == 1 do
+              throw s!"line {lineOf p}: `{id.getId}` must name one namespace and opens {found}"
+            edits := push edits id (" ".intercalate (names.map toString))
+          | _ => throw s!"line {lineOf p}: `{id.getId}` opens {found}; after the move no name opens \
+              {need} alone in that scope"
+        if additive then decls := found.map (.simple · []) ++ decls
+    opens := (ctx?.map (·.openDecls)).getD opens
+  return edits
+
 /-- How the site whose text is `text` writes `new` in place of `old`.  Where the identifier resolves
-    to `old` in its command's scope, the answer is asked of name resolution in that scope with `new`
-    added: the source's own qualification if it resolves to `new` alone, else the shortest suffix of
-    `new` that does.  Anywhere else — a binder, a field access `x.f`, a local bound at a field —
+    to `old` in its command's scope, the answer is asked of name resolution in that scope as the batch
+    leaves it (`new` added, the old names gone, moved namespaces moved): the text itself if it already
+    resolves to `new` alone, else the source's own qualification if it does, else the shortest suffix
+    of `new` that does.  A binding site declares its
+    text, so it is written relative to its (moved) prefix instead.  Anywhere else — a binder, a field access `x.f`, a local bound at a field —
     the qualifier is relative to something resolution does not see, so only the last component
     moves, which is sound only when `old` and `new` share their namespace. -/
 private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw) (line : Nat)
-    (old new : Name) (text : String) (survivor := false) (underOpen := false) (moved : List (Name × Name) := []) :
+    (old new : Name) (text : String) (survivor := false) (underOpen := false) (moved : List (Name × Name) := [])
+    (nsMoves : List (Name × Name) := []) (removed : List Name := []) (binding := false) (field := false)
+    (lctx : LocalContext := {}) :
     Except String String := do
   let some c := commandCtxAt? trees start | .error s!"line {line}: no command scope recorded"
   -- A field access `x.f` reads `f` in the namespace of `x`'s type; when the same batch renames that type
   -- to `new`'s namespace, `x`'s type moves with it, so only the last component moves here too.
   let sameNs := old.getPrefix == new.getPrefix || moved.contains (old.getPrefix, new.getPrefix)
-  -- `.c` resolves in the namespace of the type expected there, so only the last component moves.
-  if text.startsWith "." then
+  -- `.c` and the `f` of `x.f` resolve in the namespace of a type, so only the last component moves.
+  if text.startsWith "." || field then
     unless sameNs do
       .error s!"line {line}: `{text}` names `{old}` in its type's namespace, and `{new}` is in another"
-    return s!".{new.updatePrefix .anonymous}"
+    return s!"{if field then "" else "."}{new.updatePrefix .anonymous}"
   -- `| _ =>` of a `cases … with` is recorded as a use of every constructor it covers; it names none.
   if (Parser.runParserCategory c.env `term text).toOption.any (·.isOfKind ``Lean.Parser.Term.hole) then return text
   let some (explicit, id) := siteIdent? c.env text
@@ -1113,10 +1238,20 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw) (
   let at_ (n : Name) := (if explicit then "@" else "") ++ n.toStringWithToken (isToken := fun s => (tokens.find? s).isSome)
   if underOpen then
     -- `old` is `N ++ id`; the site names `new` relative to the same `N`.
-    let n := (old.components.take (old.components.length - id.components.length)).foldl Name.append .anonymous
+    let n := movedName nsMoves <|
+      (old.components.take (old.components.length - id.components.length)).foldl Name.append .anonymous
     unless n.isPrefixOf new do
       .error s!"line {line}: `{text}` is listed relative to `{n}`, and `{new}` is not in it"
     return at_ (new.replacePrefix n .anonymous)
+  -- A binding site is not resolved: it declares its text inside a prefix — the namespace, or for a
+  -- field the structure — which is respelled by its own edit, so `new` is written relative to that.
+  if binding then
+    if id.getRoot == `_root_ then return at_ (`_root_ ++ new)
+    let p := (old.components.take (old.getNumParts - id.getNumParts)).foldl Name.append .anonymous
+    let p' := movedName nsMoves p
+    if p'.isPrefixOf new then return at_ (new.replacePrefix p' .anonymous)
+    if p == c.currNamespace then return at_ (`_root_ ++ new)
+    .error s!"line {line}: `{text}` declares `{old}` inside `{p}`, and `{new}` is not in `{p'}`"
   unless resolvedAt c c.env id == [old] do
     if sameNs then return at_ (new.updatePrefix id.getPrefix)
     .error s!"line {line}: `{text}` is not a global name for `{old}`, so it can only keep its \
@@ -1136,8 +1271,14 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw) (
       | .error _ => .error s!"line {line}: cannot add `{new}` to the scope there to resolve against"
   let comps := new.components
   let suffixes := (List.range comps.length).reverse.map fun i => (comps.drop i).foldl Name.append .anonymous
-  let candidates := (if sameNs then [new.updatePrefix id.getPrefix] else []) ++ suffixes
-  match candidates.find? (resolvedAt c env · == [new]) with
+  -- Each candidate is resolved in the scope as the batch leaves it: namespaces moved, `removed` gone.
+  let after := movedScope nsMoves c
+  -- A local whose name is a prefix of the candidate shadows every global (`resolveLocalName` runs first).
+  let shadowed (n : Name) := (List.range n.getNumParts).any fun i =>
+    (lctx.findFromUserName? ((n.components.take (i + 1)).foldl Name.append .anonymous)).isSome
+  let resolves (n : Name) := !shadowed n && (resolvedAt after env n).filter (fun r => !removed.contains r) == [new]
+  let candidates := id :: (if sameNs then [new.updatePrefix id.getPrefix] else []) ++ suffixes
+  match candidates.find? resolves with
   | some n => return at_ n
   | none => .error s!"line {line}: no spelling of `{new}` resolves to it alone in this scope"
 
@@ -1180,10 +1321,12 @@ private def scanFile (path moduleName : String) : IO (Except UInt32 ScannedFile)
     Each site is then respelled by `spellingFor`.  `withDefinition` picks which edit is wanted:
     `rename --uses-only` moves the uses, a real rename moves the binding site as well. -/
 private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool) (survivor := false)
-    (moved : List (Name × Name) := []) : Except String (Array Edit) := do
+    (moved : List (Name × Name) := []) (nsMoves : List (Name × Name) := []) (removed : List Name := []) :
+    Except String (Array Edit) := do
   let old := parseName r.declName
   let new := parseName r.replacement
   let defs := sitesNamed scan.references r.declName (·.definition?.toArray)
+  let defStarts := defs.map fun d => (scan.fileMap.lspPosToUtf8Pos d.range.start).byteIdx
   let mut sites := sitesNamed scan.references r.declName (·.usages)
   let mut recorded : Std.HashSet Nat := {}
   for (_, info) in scan.references do
@@ -1214,18 +1357,41 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
             sites := sites.push { range := ⟨scan.fileMap.utf8PosToLspPos range.start,
               scan.fileMap.utf8PosToLspPos range.stop⟩, parent? := none }
   let mut edits := #[]
+  let infos := termInfos scan.trees
   for site in sites do
     let start := scan.fileMap.lspPosToUtf8Pos site.range.start
     let stop := scan.fileMap.lspPosToUtf8Pos site.range.end
     let line := site.range.start.line + 1
+    -- the locals in scope at the site: those of the term the elaborator read there, less the variable
+    -- the site itself binds (a pattern variable named like the constant is no use of it to shadow)
+    let lctx := match infos.find? fun (_, ti) => ti.stx.getPos?.any (· == start) with
+      | some (_, ti) => match ti.expr with | .fvar id => ti.lctx.erase id | _ => ti.lctx
+      | none => {}
     -- A name listed by `open N (…)`, `open N hiding …`, `open N renaming …` or `export N (…)` is
     -- written relative to `N`, not to the scope, so it keeps the qualifier it had relative to `N`.
     let underOpen := match scan.commands.findSome? (syntaxAt start) with
       | some (_, ps) => ps.any fun p => [``Lean.Parser.Command.openOnly, ``Lean.Parser.Command.openHiding,
           ``Lean.Parser.Command.openRenaming, ``Lean.Parser.Command.export].contains p.getKind
       | none => false
-    let replacement ← spellingFor scan.trees start line old new (String.Pos.Raw.extract scan.source start stop) survivor underOpen moved
-    edits := edits.push { start, stop, line, replacement }
+    -- The `f` of `x.f` is a site inside the identifier `x.f`; of `(e).f` and `e |>.f`, the field of a projection.
+    let field := match scan.commands.findSome? (syntaxAt start) with
+      | some (s, ps) => (s.isIdent && s.getPos?.any (· < start)) ||
+          ps.head?.any fun p => [``Lean.Parser.Term.proj, ``Lean.Parser.Term.pipeProj].any p.isOfKind
+      | none => false
+    let text := String.Pos.Raw.extract scan.source start stop
+    -- A template body is elaborated where it is USED, in scopes (and, unhygienic, under locals) this
+    -- site cannot see, so the only spelling its own scope vouches for there is the full name.
+    let template := match scan.commands.findSome? (syntaxAt start) with
+      | some (_, ps) => ps.any fun p => [``Lean.Parser.Term.quot, ``Lean.Parser.Command.quot,
+          ``Lean.Parser.Command.notation, ``Lean.Parser.Command.mixfix, ``Lean.Parser.Command.macro,
+          ``Lean.Parser.Command.macro_rules, ``Lean.Parser.Command.elab,
+          ``Lean.Parser.Command.elab_rules].any p.isOfKind
+      | none => false
+    let replacement ← if template && !text.startsWith "." && !field && !underOpen then
+        pure (if (siteIdent? scan.env text).any (·.1) then s!"@{new}" else toString new)
+      else (spellingFor scan.trees start line old new text survivor underOpen moved nsMoves removed
+        (binding := defStarts.contains start.byteIdx) (field := field) (lctx := lctx))
+    unless replacement == text do edits := edits.push { start, stop, line, replacement }
   -- The `c` of a `.c` the info trees recorded is a second, unrecorded identifier inside that site.
   return dedupeEdits <| edits.filter fun e => !edits.any fun o =>
     o.start ≤ e.start && e.stop ≤ o.stop && !(o.start == e.start && o.stop == e.stop)
@@ -1235,17 +1401,22 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
     claims are just the duplicate they look like, and collapse. -/
 private def batchRenameEdits (scan : ScannedFile) (renames : Array Rename) (withDefinition : Bool) :
     Except String (Array Edit) := do
-  let mut kept : Array (Rename × Edit) := #[]
   let moved := renames.toList.map fun r => (parseName r.declName, parseName r.replacement)
+  -- A moved declaration's NAMESPACE moves with it when the batch also moves a member of it into the
+  -- new one: then the headers and `open`s naming it move too, and every old name is gone.
+  let nsMoves := if withDefinition then moved.filter fun (o, w) =>
+    moved.any fun (m, m') => m != o && o.isPrefixOf m && m' == m.replacePrefix o w else []
+  let removed := if withDefinition then moved.map (·.1) else []
+  let mut kept : Array (String × Edit) := (← namespaceEdits scan nsMoves).map ("a namespace slot", ·)
   for r in renames do
-    for edit in ← renameEdits scan r withDefinition (moved := moved) do
+    for edit in ← renameEdits scan r withDefinition (moved := moved) (nsMoves := nsMoves) (removed := removed) do
       match kept.find? fun (_, other) => other.start == edit.start && other.stop == edit.stop with
       | some (first, other) =>
           if other.replacement != edit.replacement then
-            throw s!"`{first.declName}` and `{r.declName}` both rename the site on line \
+            throw s!"`{first}` and `{r.declName}` both rename the site on line \
               {edit.line}, to `{other.replacement}` and `{edit.replacement}`; run those two \
               renames separately"
-      | none => kept := kept.push (r, edit)
+      | none => kept := kept.push (r.declName, edit)
   return kept.map (·.2)
 
 /-- The lines `reportEdits` prints, as data: the index path collects them into the output shape a
