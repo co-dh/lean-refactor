@@ -154,8 +154,10 @@ private def needRows (moduleName : String) (cmd : Elab.Command.State)
     (unrecorded : Array (Syntax × Elab.CommandContextInfo)) : Array String × Array String :=
   Id.run do
   let env := cmd.env
+  -- Once: `moduleNames` builds a fresh array on every call, and `modOf` runs per constant.
+  let modules := env.header.moduleNames
   let modOf (n : Name) : Name := match env.getModuleIdxFor? n with
-    | some i => env.header.moduleNames[i.toNat]!
+    | some i => modules[i.toNat]!
     | none => moduleName.toName
   let simple (s : NameSet) (ds : List OpenDecl) : NameSet :=
     ds.foldl (fun s d => match d with | .simple ns _ => s.insert ns | _ => s) s
@@ -177,9 +179,9 @@ private def needRows (moduleName : String) (cmd : Elab.Command.State)
     let n := (privateToUserName? n).getD n
     for p in ancestors n do
       if opened.contains p then homes := homes.insert (p, modOf n)
-  for i in [0:env.header.moduleNames.size] do
+  for i in [0:modules.size] do
     for ns in namespacesExt.getModuleEntries env i do
-      if opened.contains ns then homes := homes.insert (ns, env.header.moduleNames[i]!)
+      if opened.contains ns then homes := homes.insert (ns, modules[i]!)
   for ns in namespacesExt.getEntries env do
     if opened.contains ns then homes := homes.insert (ns, moduleName.toName)
   return (refs, homes.toArray.map fun (ns, m) => Db.row #[moduleName, toString ns, toString m])
