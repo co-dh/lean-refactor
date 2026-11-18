@@ -7,7 +7,8 @@
 # It used to panic ("duplicate normalized declaration name"): the spelling check added each target to
 # the environment to resolve against, and a target the file already declares cannot be added twice.
 # Each declaration's value says which one it was, and `rfl` examples in both files pin it, so the
-# applied build checks every use followed its declaration.
+# applied build checks every use followed its declaration; `#guard`, `#eval` and `#print axioms` uses
+# check that staging, which elaborates those commands without running them, still sees their uses.
 #
 # Builds the fixture in a scratch copy (so `.lake` never lands in the checked-in fixture).
 set -e
@@ -45,5 +46,9 @@ example : t = 4 := rfl
 example : r = 5 := rfl
 example : v = 6 := rfl
 example : Cyc.w = 7 := rfl'
+# Staging elaborates these commands without running them; their uses must still be found.
+check "$use" '#guard q == 1
+#eval s
+#print axioms v'
 
 if [ "$fail" = 0 ]; then echo "test-rename-cycle: PASS"; else echo "test-rename-cycle: FAIL"; exit 1; fi
