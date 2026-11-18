@@ -1338,44 +1338,14 @@ private def dedupeEdits (edits : Array Edit) : Array Edit := Id.run do
       kept := kept.push edit
   return kept
 
-/-- The commands that only print — `#guard`, `#eval`, `#print axioms` — elaborated as Lean elaborates
-    them, minus the run: their info trees are what a scan reads, and the run is what it does not (on rel,
-    `#guard`'s compiled kernels were a quarter of every rename).  The verifying build still runs them. -/
-private def elaborateOnly : Array (SyntaxNodeKind × Elab.Command.CommandElab) := #[
-  (``Lean.Parser.Command.guardCmd, fun
-    | `(command| #guard $e:term) => Elab.Command.liftTermElabM do
-        discard <| Elab.Term.elabTermEnsuringType e (mkConst ``Bool)
-        Elab.Term.synthesizeSyntheticMVarsNoPostponing
-    | _ => Elab.throwUnsupportedSyntax),
-  (``Lean.Parser.Command.eval, fun
-    | `(#eval $t) => Elab.Command.runTermElabM fun _ => do
-        discard <| Elab.Term.elabTerm t none; Elab.Term.synthesizeSyntheticMVarsNoPostponing
-    | _ => Elab.throwUnsupportedSyntax),
-  (``Lean.Parser.Command.evalBang, fun
-    | `(#eval! $t) => Elab.Command.runTermElabM fun _ => do
-        discard <| Elab.Term.elabTerm t none; Elab.Term.synthesizeSyntheticMVarsNoPostponing
-    | _ => Elab.throwUnsupportedSyntax),
-  (``Lean.Parser.Command.printAxioms, fun
-    | `(#print axioms $id) => Elab.Command.liftCoreM <| discard <| Elab.realizeGlobalConstWithInfos id
-    | _ => Elab.throwUnsupportedSyntax)]
-
 /-- Elaborate `path` once, keeping what the reference passes read.  Lean's parser is extensible, so
     the file cannot even be parsed without the environment its imports build; that elaboration is the
-    cost every rename pays, and `ScannedFile` is what makes one payment serve a whole batch.
-    `elaborateOnly` takes precedence for this import only: the elaborator table is read into the
-    environment at import, and the builtin table is put back after it for any later elaboration. -/
+    cost every rename pays, and `ScannedFile` is what makes one payment serve a whole batch. -/
 private def scanFile (path moduleName : String) : IO (Except UInt32 ScannedFile) := do
   claimElaboration path
   initSearchPath (← findSysroot) (← targetSearchPath)
   let source ← IO.FS.readFile path
-  let table := Elab.Command.commandElabAttribute.tableRef
-  let builtins ← table.get
-  let frontend? ← try
-      for (kind, run) in elaborateOnly do
-        Elab.Command.commandElabAttribute.addBuiltin kind (`LeanRefactor.elaborateOnly ++ kind) run
-      Elaborate.frontendOf path source (parseName moduleName)
-    finally table.set builtins
-  let (inputCtx, env, frontend) ← match frontend? with
+  let (inputCtx, env, frontend) ← match ← Elaborate.frontendOf path source (parseName moduleName) with
     | .ok result => pure result
     | .error e =>
         for msg in e.messages.toList do IO.eprintln (← msg.toString)

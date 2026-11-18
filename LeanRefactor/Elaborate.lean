@@ -94,10 +94,35 @@ public def setupOf (path : String) (mainModule : Name) (refresh := false) : IO M
     return ← lakeSetupFile path file
   return setup
 
+/-- The commands that only print — `#guard`, `#eval`, `#print axioms` — elaborated as Lean elaborates
+    them, minus the run: their info trees and messages are what the tool reads, and the run is what it
+    does not (on rel, `#guard`'s compiled kernels were most of an `index`).  The verifying build still
+    runs them. -/
+private def elaborateOnly : Array (SyntaxNodeKind × Elab.Command.CommandElab) := #[
+  (``Lean.Parser.Command.guardCmd, fun
+    | `(command| #guard $e:term) => Elab.Command.liftTermElabM do
+        discard <| Elab.Term.elabTermEnsuringType e (mkConst ``Bool)
+        Elab.Term.synthesizeSyntheticMVarsNoPostponing
+    | _ => Elab.throwUnsupportedSyntax),
+  (``Lean.Parser.Command.eval, fun
+    | `(#eval $t) => Elab.Command.runTermElabM fun _ => do
+        discard <| Elab.Term.elabTerm t none; Elab.Term.synthesizeSyntheticMVarsNoPostponing
+    | _ => Elab.throwUnsupportedSyntax),
+  (``Lean.Parser.Command.evalBang, fun
+    | `(#eval! $t) => Elab.Command.runTermElabM fun _ => do
+        discard <| Elab.Term.elabTerm t none; Elab.Term.synthesizeSyntheticMVarsNoPostponing
+    | _ => Elab.throwUnsupportedSyntax),
+  (``Lean.Parser.Command.printAxioms, fun
+    | `(#print axioms $id) => Elab.Command.liftCoreM <| discard <| Elab.realizeGlobalConstWithInfos id
+    | _ => Elab.throwUnsupportedSyntax)]
+
 /-- Build the environment `header` imports, set up as `lean` sets it up under lake: the module's
     `dynlibs` loaded and its `plugins` handed to the import, so an imported `initialize` that calls
     an `@[extern]` finds the native symbol (without them: "Could not find native implementation of
-    external declaration"), and the module's options in force. -/
+    external declaration"), and the module's options in force.
+    Every elaboration the tool runs starts from this import, so `elaborateOnly` is installed here: the
+    elaborator table is read into the environment at import, so every command run over it uses
+    `elaborateOnly`; the builtin table is put back after, for any later import. -/
 public def headerEnv (path : String) (header : Elab.HeaderSyntax) (messages : MessageLog)
     (inputCtx : Parser.InputContext) (mainModule : Name) (refresh := false) :
     IO (Environment × MessageLog × Options) := do
@@ -108,8 +133,14 @@ public def headerEnv (path : String) (header : Elab.HeaderSyntax) (messages : Me
   let theirs (l : System.FilePath) := !l.toString.startsWith sysroot
   (setup.dynlibs.filter theirs).forM Lean.loadDynlib
   let opts := setup.options.toOptions
-  let (env, messages) ← Elab.processHeader header opts messages inputCtx
-    (plugins := setup.plugins.filter theirs) (mainModule := mainModule)
+  let table := Elab.Command.commandElabAttribute.tableRef
+  let builtins ← table.get
+  let (env, messages) ← try
+      for (kind, run) in elaborateOnly do
+        Elab.Command.commandElabAttribute.addBuiltin kind (`LeanRefactor.elaborateOnly ++ kind) run
+      Elab.processHeader header opts messages inputCtx
+        (plugins := setup.plugins.filter theirs) (mainModule := mainModule)
+    finally table.set builtins
   return (env, messages, opts)
 
 /-- Parse `source`'s import header, build the environment its imports define, and run the frontend
