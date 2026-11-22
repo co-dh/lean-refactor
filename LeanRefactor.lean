@@ -5657,9 +5657,12 @@ def main (args : List String) : IO UInt32 := do
   -- records and then its `decl_stmt_in` records (cells joined by `fieldSep`, records by
   -- `recordSep`, the two groups by `groupSep`) on stdout, and exit.  Only the index driver calls
   -- this; a human running it gets the same records.
-  | "syntax-rows" :: path :: _ =>
+  | "syntax-rows" :: path :: rest =>
       let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
-      let rows ← SyntaxRows.ofFile path (toString moduleName)
+      -- `--runs`: this child again, elaborating the runs too; one elaboration per process.
+      let some rows ← SyntaxRows.ofFile path (toString moduleName) (rest != ["--runs"]) | do
+        let child ← spawnSelf #["syntax-rows", path, "--runs"]
+        IO.eprint child.stderr; IO.print child.stdout; return child.exitCode
       -- `groupSep` unconditionally, so a reader always sees `Db.childGroupCount` groups; a child
       -- that failed prints nothing at all, and that is the case `Db.childGroups` tells apart.
       IO.print (Db.groupSep.intercalate ([rows.nodes, rows.stmts, rows.refs, rows.opens].map

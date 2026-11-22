@@ -3,6 +3,7 @@ module
 import Lean
 public import LeanRefactor.Db
 import LeanRefactor.Elaborate
+import LeanRefactor.OleanRows
 
 open Lean
 
@@ -189,15 +190,33 @@ private def needRows (moduleName : String) (cmd : Elab.Command.State)
 /-- Elaborate `path` against its imports and flatten every command it parsed.
 
     One file, one process: the caller forks. Elaborating in a loop retains an `Environment` per file
-    and reached 18.3 GB on this repository before the OOM killer chose a different victim. -/
-public def ofFile (path moduleName : String) : IO Rows := do
+    and reached 18.3 GB on this repository before the OOM killer chose a different victim.
+
+    No kernel check: the rows read the parse tree, the info trees and the scopes, and the build that
+    wrote the `.olean` this run is keyed on already checked every declaration.  Code generation
+    stays: a `notation` or `macro` of the file is compiled and run to parse the commands after it.
+
+    With `skipRuns`, `run_cmd`/`run_elab`/`run_meta` are elaborated and not run (`elaborateOnly`),
+    and the result counts only if it declares every constant the build's `.olean` of the module
+    holds: a run that declares something the later commands use is what that test catches, and then
+    this is `none` and the caller elaborates again with the runs. -/
+public def ofFile (path moduleName : String) (skipRuns : Bool) : IO (Option Rows) := do
   let source ← IO.FS.readFile path
   initSearchPath (← findSysroot)
-  let (inputCtx, _, frontend) ← match ← Elaborate.frontendOf path source moduleName.toName with
+  let (inputCtx, _, frontend) ← match ← Elaborate.frontendOf path source moduleName.toName
+      (skipRuns := skipRuns) (adjust := (debug.skipKernelTC.set · true)) with
     | .ok result => pure result
     | .error e => throw <| IO.userError <|
         if e.parsed then s!"{path}: cannot import {moduleName}'s dependencies"
         else s!"{path}: cannot parse the import header"
+  if skipRuns then
+    -- A file no build wrote an `.olean` for has nothing to check against, so its runs run.
+    let olean ← findOLean moduleName.toName
+    unless ← olean.pathExists do return none
+    let (built, _) ← readModuleData olean
+    -- The compiler's own names (`match_3`, `_proof_1`) are numbered per elaboration, not per source.
+    unless built.constNames.all fun n => OleanRows.generatedName n || frontend.commandState.env.contains n do
+      return none
   -- Elaboration errors are NOT fatal here. The tree is what the parser produced, and a file that
   -- fails to elaborate is exactly the file a refactor is about to be pointed at.
   -- The name position is in the 0-based UTF-16 coordinates `.ilean` records, because `decl_range`
@@ -210,7 +229,7 @@ public def ofFile (path moduleName : String) : IO Rows := do
   let (references, _) ← (Server.findModuleRefs inputCtx.fileMap trees).toLspModuleRefs
   let (refs, opens) := needRows moduleName frontend.commandState
     (Elaborate.unrecordedIdents inputCtx.fileMap references trees frontend.commands)
-  return { stmts, refs, opens, nodes := (nodesOfCommands frontend.commands).map (fun n =>
+  return some { stmts, refs, opens, nodes := (nodesOfCommands frontend.commands).map (fun n =>
     Db.row #[moduleName, toString n.id, toString n.parent, n.kind, toString n.b0, toString n.b1,
              Db.cell n.hash, toString n.nodes]) }
 

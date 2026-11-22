@@ -94,26 +94,45 @@ public def setupOf (path : String) (mainModule : Name) (refresh := false) : IO M
     return ← lakeSetupFile path file
   return setup
 
-/-- The commands that only print — `#guard`, `#eval`, `#print axioms` — elaborated as Lean elaborates
-    them, minus the run: their info trees and messages are what the tool reads, and the run is what it
-    does not (on rel, `#guard`'s compiled kernels were most of an `index`).  The verifying build still
-    runs them. -/
-private def elaborateOnly : Array (SyntaxNodeKind × Elab.Command.CommandElab) := #[
+/-- Elaborate `t` against `ty?` and stop: the term half of a command that then compiles and runs it. -/
+private def elabTermOnly (t : Syntax) (ty? : Option Expr) : Elab.Command.CommandElabM Unit :=
+  Elab.Command.runTermElabM fun _ => do
+    discard <| Elab.Term.elabTermEnsuringType t ty?; Elab.Term.synthesizeSyntheticMVarsNoPostponing
+
+/-- `run_cmd`/`run_elab`/`run_meta`: the `discard do …` term Lean's elaborator runs in monad `m`. -/
+private def elabRunOnly (elems : TSyntax ``Lean.Parser.Term.doSeq) (m : Name) :
+    Elab.Command.CommandElabM Unit := do
+  elabTermOnly (← `(discard do $elems)) (mkApp (mkConst m) (mkConst ``Unit))
+
+/-- The commands that run code — `#guard`, `#print axioms`, and every command Lean elaborates by
+    `elabEvalCore` — elaborated as Lean elaborates them, minus the run: their info trees and messages
+    are what the tool reads, and the run is what it does not (on rel, `#guard`'s and `run_cmd`'s
+    compiled kernels were most of an `index`).  The verifying build still runs them.
+    `run_cmd`/`run_elab`/`run_meta` only with `runs`: they exist to change the environment, so a
+    caller that skips them checks the result against the build (`SyntaxRows.ofFile`). -/
+private def elaborateOnly (runs : Bool) : Array (SyntaxNodeKind × Elab.Command.CommandElab) := #[
   (``Lean.Parser.Command.guardCmd, fun
     | `(command| #guard $e:term) => Elab.Command.liftTermElabM do
         discard <| Elab.Term.elabTermEnsuringType e (mkConst ``Bool)
         Elab.Term.synthesizeSyntheticMVarsNoPostponing
     | _ => Elab.throwUnsupportedSyntax),
   (``Lean.Parser.Command.eval, fun
-    | `(#eval $t) => Elab.Command.runTermElabM fun _ => do
-        discard <| Elab.Term.elabTerm t none; Elab.Term.synthesizeSyntheticMVarsNoPostponing
+    | `(#eval $t) => elabTermOnly t none
     | _ => Elab.throwUnsupportedSyntax),
   (``Lean.Parser.Command.evalBang, fun
-    | `(#eval! $t) => Elab.Command.runTermElabM fun _ => do
-        discard <| Elab.Term.elabTerm t none; Elab.Term.synthesizeSyntheticMVarsNoPostponing
+    | `(#eval! $t) => elabTermOnly t none
     | _ => Elab.throwUnsupportedSyntax),
   (``Lean.Parser.Command.printAxioms, fun
     | `(#print axioms $id) => Elab.Command.liftCoreM <| discard <| Elab.realizeGlobalConstWithInfos id
+    | _ => Elab.throwUnsupportedSyntax)] ++ if !runs then #[] else #[
+  (``Lean.runCmd, fun
+    | `(run_cmd $elems:doSeq) => elabRunOnly elems ``Elab.Command.CommandElabM
+    | _ => Elab.throwUnsupportedSyntax),
+  (``Lean.runElab, fun
+    | `(run_elab $elems:doSeq) => elabRunOnly elems ``Elab.Term.TermElabM
+    | _ => Elab.throwUnsupportedSyntax),
+  (``Lean.runMeta, fun
+    | `(run_meta $elems:doSeq) => elabRunOnly elems ``Meta.MetaM
     | _ => Elab.throwUnsupportedSyntax)]
 
 /-- Build the environment `header` imports, set up as `lean` sets it up under lake: the module's
@@ -124,7 +143,7 @@ private def elaborateOnly : Array (SyntaxNodeKind × Elab.Command.CommandElab) :
     elaborator table is read into the environment at import, so every command run over it uses
     `elaborateOnly`; the builtin table is put back after, for any later import. -/
 public def headerEnv (path : String) (header : Elab.HeaderSyntax) (messages : MessageLog)
-    (inputCtx : Parser.InputContext) (mainModule : Name) (refresh := false) :
+    (inputCtx : Parser.InputContext) (mainModule : Name) (refresh := false) (skipRuns := false) :
     IO (Environment × MessageLog × Options) := do
   let setup ← setupOf path mainModule refresh
   -- the toolchain's own libraries (Lake's, for a lakefile) are already this process's: loaded again
@@ -136,7 +155,7 @@ public def headerEnv (path : String) (header : Elab.HeaderSyntax) (messages : Me
   let table := Elab.Command.commandElabAttribute.tableRef
   let builtins ← table.get
   let (env, messages) ← try
-      for (kind, run) in elaborateOnly do
+      for (kind, run) in elaborateOnly skipRuns do
         Elab.Command.commandElabAttribute.addBuiltin kind (`LeanRefactor.elaborateOnly ++ kind) run
       Elab.processHeader header opts messages inputCtx
         (plugins := setup.plugins.filter theirs) (mainModule := mainModule)
@@ -151,16 +170,20 @@ public def headerEnv (path : String) (header : Elab.HeaderSyntax) (messages : Me
     one declaration's elaborated form costs the commands up to it, not the whole file.
     `prepare` extends the imported environment before the commands run (declarations the file does
     not write, such as temporary instances); the environment handed back stays the imports' own.
-    `refresh` as in `setupOf`. -/
+    `refresh` as in `setupOf`, `skipRuns` as `runs` in `elaborateOnly`; `adjust` changes the options
+    the commands start with. -/
 public def frontendOf (path source : String) (mainModule : Name)
     (stop? : Option (Environment → Bool) := none)
-    (prepare : Environment → Options → IO Environment := fun env _ => pure env) (refresh := false) :
+    (prepare : Environment → Options → IO Environment := fun env _ => pure env) (refresh := false)
+    (skipRuns := false) (adjust : Options → Options := id) :
     IO (Except HeaderError (Parser.InputContext × Environment × Elab.Frontend.State)) := do
   let inputCtx := Parser.mkInputContext source path
   let (header, parserState, headerMessages) ← Parser.parseHeader inputCtx
   if headerMessages.hasErrors then return .error { parsed := false, messages := headerMessages }
-  let (env, headerMessages, opts) ← headerEnv path header headerMessages inputCtx mainModule refresh
+  let (env, headerMessages, opts) ←
+    headerEnv path header headerMessages inputCtx mainModule refresh skipRuns
   if headerMessages.hasErrors then return .error { parsed := true, messages := headerMessages }
+  let opts := adjust opts
   let commandState := Elab.Command.mkState (← prepare env opts) {} opts
   let some stop := stop?
     | return .ok (inputCtx, env, ← Elab.IO.processCommands inputCtx parserState commandState)

@@ -54,7 +54,7 @@ private def auxiliaryPrefix (s : String) : Bool :=
     behind, and those group by the dozen across every module that uses the same definition — noise
     that would open every duplicate report. Recorded once here as a column, so no reader has to
     reinvent the filter as a pattern match on names. -/
-private def generatedName (n : Name) : Bool :=
+public def generatedName (n : Name) : Bool :=
   n.components.any fun component =>
     let s := toString component
     auxiliaryPrefix s ||

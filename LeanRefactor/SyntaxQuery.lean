@@ -48,7 +48,9 @@ public def nodesOfModule (dbPath moduleName : String) : IO (Array SyntaxRows.Nod
 /-- The tree of a module the index cannot answer for, by elaborating it in THIS process: the
     elaboration is the expensive part, and the caller has already decided it cannot be skipped. -/
 public def nodesOfFile (path moduleName : String) : IO (Array SyntaxRows.Node) := do
-  let rows ← SyntaxRows.ofFile path moduleName
+  -- Runs included: one elaboration in this process, so no second one to fall back to.
+  let some rows ← SyntaxRows.ofFile path moduleName false
+    | throw <| IO.userError s!"{path}: `SyntaxRows.ofFile` with its runs returned no rows"
   pure (nodesOfRows rows.nodes)
 
 /-- One declaration the source writes, as the tree reads it.  `slot` and `attributes` answer the
