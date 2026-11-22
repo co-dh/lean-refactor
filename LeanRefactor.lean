@@ -1745,13 +1745,15 @@ and exists (select 1 from syntax_node n where n.module = m.id)" (·.getObjValAs?
     IO.eprintln s!"no file matching `{pattern}` refers to {String.intercalate ", " declNames.toList}"
   return selected
 
-/-- The files a declaration rename stages: from the index when there is one, by text under
-    `--no-index` or when the index is unavailable (`refreshedIndex?` has said why). -/
-private def renameSelection (dbPath? : Option String) (pattern : String) (renames : Array Rename) :
+/-- The files every command that rewrites the uses of `declNames` stages (rename, collapse, notate,
+    infix, unwrap, insert-arg): from the index when there is one, so a file that only spells a short
+    name it cannot resolve is never a candidate; by text under `--no-index` or when the index is
+    unavailable (`refreshedIndex?` has said why), and each stage then reports such a file as not visible. -/
+private def useSelection (dbPath? : Option String) (pattern : String) (declNames : Array String) :
     IO (Array String) :=
   match dbPath? with
-  | some dbPath => indexedFiles dbPath pattern (renames.map (·.declName))
-  | none => selectedFiles pattern (renames.map fun r => shortName r.declName)
+  | some dbPath => indexedFiles dbPath pattern declNames
+  | none => selectedFiles pattern (declNames.map shortName)
 
 
 /-! ## What a name names
@@ -2484,7 +2486,7 @@ private def semanticDupReport (column what : String) (minSize : Nat) : IO UInt32
     in that site's own scope (its namespace, its `open`s), and only the elaborated file has it. -/
 private def renameGlob (dbPath? : Option String) (pattern : String) (renames : Array Rename)
     (apply : Bool) (inPattern? : Option Bool := none) : IO UInt32 := do
-  let selected ← renameSelection dbPath? pattern renames
+  let selected ← useSelection dbPath? pattern (renames.map (·.declName))
   if selected.isEmpty then return 1
   let outputs ← mapFilesParallel (← scanJobs) selected fun path =>
     spawnSelf (#["rename-file", path] ++ renameArgs renames ++ (if apply then #["--apply"] else #[]) ++
@@ -2627,7 +2629,7 @@ private def renameDeclGlob (dbPath? : Option String) (pattern : String) (renames
     for r in renames do warnSilentDependents dbPath r.declName
   stagedGlob pattern s!"renamed {renameList renames}"
     (fun path stage => spawnSelf (#["rename-decl-stage", path, stage] ++ renameArgs renames)) apply
-    (selection? := some (← renameSelection dbPath? pattern renames))
+    (selection? := some (← useSelection dbPath? pattern (renames.map (·.declName))))
 
 /-! ## Collapsing a duplicate declaration
 
@@ -2688,7 +2690,7 @@ private def collapseGlob (pattern declName replacement : String) (dropCallArg? :
   let status ← stagedGlob pattern s!"collapsed `{declName}` into `{replacement}`"
     (fun path stage => spawnSelf (#["collapse-stage", path, stage, declName, replacement] ++
       (dropCallArg?.map (#[toString ·])).getD #[])) apply
-    (mentioning := #[shortName declName])
+    (selection? := some (← useSelection dbPath? pattern #[declName]))
   if let some dbPath := dbPath? then warnSilentDependents dbPath declName
   return status
 
@@ -2875,7 +2877,7 @@ private def infixStage (path declName token stagePath : String) : IO UInt32 := d
 private def infixGlob (pattern declName token : String) (apply : Bool) : IO UInt32 := do
   stagedGlob pattern s!"wrote `{declName}` infix as `{token}`"
     (fun path stage => spawnSelf #["infix-stage", path, declName, token, stage]) apply
-    (mentioning := #[shortName declName])
+    (selection? := some (← useSelection (← refreshedIndex?) pattern #[declName]))
 
 /-! ## Applied form to a written form
 
@@ -3035,7 +3037,8 @@ private def notateStage (path declName form stagePath : String) : IO UInt32 := d
   let env := frontend.commandState.env
   let fileMap := inputCtx.fileMap
   let some info := env.find? (parseName declName)
-    | IO.eprintln s!"{path}: `{declName}` is not a constant this file can see"; return 1
+    -- A file that elaborates without the constant in its environment holds no application of it.
+    | IO.println s!"{path}: not visible: `{declName}` is not imported here; skipped"; return 3
   let (explicit, arity) := explicitParams info.type
   let holes := pieces.filterMap fun | .hole k => some k | .text _ => none
   if let some k := holes.find? (· ≥ explicit.size) then
@@ -4629,12 +4632,11 @@ private def notateGlob (pattern declName form : String) (apply : Bool) : IO UInt
   if let .error message := parseForm form then IO.eprintln s!"form `{form}`: {message}"; return 2
   stagedGlob pattern s!"wrote `{declName}` as `{form}`"
     (fun path stage => spawnSelf #["notate-stage", path, declName, form, stage]) apply
-    (mentioning := #[shortName declName])
+    (selection? := some (← useSelection (← refreshedIndex?) pattern #[declName]))
 
 /-- Every `.lean` file in the repository — what a command works on when the caller did not narrow
-    with `--in`.  Renaming is repository-wide by nature, and the `mentioning` prefilter is what
-    makes the default affordable: a file that does not contain the short
-    name is never opened. -/
+    with `--in`.  Renaming is repository-wide by nature, and `useSelection` is what makes the
+    default affordable: a file the index records no reference to the declaration in is never opened. -/
 private def wholeRepository : String := "**.lean"
 
 private partial def firstIdentSyntax? (stx : Syntax) : Option Syntax :=
@@ -5451,8 +5453,9 @@ private def usage : String := String.intercalate "\n" [
   "  --in g  which files to work on: one path, a glob, or a comma-list where a leading ! subtracts",
   "          'Lib/Basic.lean' | 'Lib/*.lean' | 'Lib/*.lean,!Lib/Slow.lean'",
   "          Default: the file the index says declares d; every file the index recorded a use of",
-  "          d in for inspect; the whole repository for the sweeps (rename, infix, unused,",
-  "          unused-simp, modularize, insert-arg, coerce).",
+  "          d in for inspect; every file the index records a reference to d in for the commands",
+  "          that rewrite d's uses (rename, collapse, notate, infix, unwrap, insert-arg); the whole",
+  "          repository for the other sweeps (unused, unused-simp, modularize, coerce).",
   "",
   "  d  declaration, full name      r  replacement      n  index, counting from 1",
   "  tok  a notation token: the symbol a `notation`/`infixl` command introduces, as the source",
@@ -5766,16 +5769,19 @@ def main (args : List String) : IO UInt32 := do
         | IO.eprintln s!"insert-arg-binder: no `full` in {binder.stdout}"; return 1
       let extra := #["--full", toString full] ++ if hasDefault then #["--defaulted", name.toString] else #[]
       -- Every use must take the argument or the build fails, so the default is the whole repository.
-      -- A file that never spells the name holds no use, except a constructor's `⟨…⟩`.
+      -- A file the index records no reference in holds no use, except a constructor's `⟨…⟩`.
+      let selection? ← if ctor then pure none
+        else some <$> useSelection (← refreshedIndex?) (selector?.getD wholeRepository) #[declName]
       return ← stagedGlob (selector?.getD wholeRepository) s!"inserted `{term}` before argument {n} of `{declName}`"
         (fun path stage => spawnSelf (#["insert-arg-stage", path, stage, declName, index, term] ++ extra))
-        apply (mentioning := if ctor then #[] else #[shortName declName])
+        apply (selection? := selection?)
   | ["unwrap-stage", path, declName, stagePath] =>
       return ← unwrapStage path declName stagePath
   | ["unwrap", declName] =>
       return ← stagedGlob (selector?.getD wholeRepository) s!"unwrapped the callers of `{declName}`"
         (fun path stage => spawnSelf #["unwrap-stage", path, declName, stage]) apply
-        (mentioning := #[shortName declName]) (buildGate := false)
+        (selection? := some (← useSelection (← refreshedIndex?) (selector?.getD wholeRepository) #[declName]))
+        (buildGate := false)
   | "coerce-stage" :: path :: stagePath :: triples =>
       let some cs := parseCoercions triples | IO.eprintln "coerce-stage: expected (A B f) triples"; return 2
       return ← coerceStage path stagePath cs

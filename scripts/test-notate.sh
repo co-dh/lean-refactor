@@ -16,6 +16,12 @@ cp -r "$root/scripts/fixtures/notate"/. "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix
 d=Fix.Alg.PowerAllegory.powerObj
+# Without `--in`: `Fix/Other.lean` spells `powerObj` but cannot see `d`, so it is no candidate.
+whole=$("$root/scripts/lean-refactor" notate $d --form 'P[$0]')
+echo "$whole"
+# The stage itself, on a file the text prefilter (no index) would hand it: skipped as not visible.
+other=$("$root/scripts/lean-refactor" notate-stage Fix/Other.lean $d 'P[$0]' "$work/other.stage") && st=0 || st=$?
+echo "$other"
 preview=$("$root/scripts/lean-refactor" notate $d --form 'P[$0]' --in Fix/Use.lean)
 echo "$preview"
 "$root/scripts/lean-refactor" notate $d --form 'P $0' --in Fix/Use.lean --apply
@@ -28,6 +34,11 @@ check() {
     *) echo "test-notate: MISSING \`$2\`"; fail=1 ;;
   esac
 }
+check "$whole" 'Fix/Use.lean:'
+check "$whole" '"powerObj a" -> "P[a]"'
+case "$whole" in *Fix/Other.lean*) echo "test-notate: Fix/Other.lean was staged"; fail=1 ;; esac
+check "$other" 'not visible'
+[ "$st" = 3 ] || { echo "test-notate: notate-stage on Fix/Other.lean exited $st, not 3"; fail=1; }
 check "$preview" '"(PowerAllegory.powerObj (f a))" -> "P[f a]"'
 check "$preview" '"powerObj a" -> "P[a]"'
 check "$preview" '"@PowerAllegory.powerObj α _ a" -> "P[a]"'

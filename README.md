@@ -51,8 +51,9 @@ usage: lean-refactor command [args] [--in g] [--apply]
   --in g  which files to work on: one path, a glob, or a comma-list where a leading ! subtracts
           'Lib/Basic.lean' | 'Lib/*.lean' | 'Lib/*.lean,!Lib/Slow.lean'
           Default: the file the index says declares d; every file the index recorded a use of
-          d in for inspect; the whole repository for the sweeps (rename, infix, unused,
-          unused-simp, modularize, insert-arg, coerce).
+          d in for inspect; every file the index records a reference to d in for the commands
+          that rewrite d's uses (rename, collapse, notate, infix, unwrap, insert-arg); the whole
+          repository for the other sweeps (unused, unused-simp, modularize, coerce).
 
   d  declaration, full name      r  replacement      n  index, counting from 1
   tok  a notation token: the symbol a `notation`/`infixl` command introduces, as the source
