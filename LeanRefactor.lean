@@ -5668,7 +5668,7 @@ def main (args : List String) : IO UInt32 := do
         IO.eprint child.stderr; IO.print child.stdout; return child.exitCode
       -- `groupSep` unconditionally, so a reader always sees `Db.childGroupCount` groups; a child
       -- that failed prints nothing at all, and that is the case `Db.childGroups` tells apart.
-      IO.print (Db.groupSep.intercalate ([rows.nodes, rows.stmts, rows.refs, rows.opens].map
+      IO.print (Db.groupSep.intercalate ([rows.nodes, rows.stmts, rows.refs, rows.opens, rows.attrs].map
         (Db.recordSep.intercalate ·.toList)))
       return 0
   | ["uses", declName] => return ← usesReport declName

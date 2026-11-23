@@ -142,6 +142,7 @@ private def deletePartitions (dbPath : String) (modules : Array String) : IO Uni
         s!"delete from import_edge where src = '{m}';\n" ++
         s!"delete from src_ref where module = '{m}';\n" ++
         s!"delete from open_ns where module = '{m}';\n" ++
+        s!"delete from use_attr where module = '{m}';\n" ++
         -- Before the `module` row it points at, or the id is gone and the nodes are orphans.
         s!"delete from syntax_node where module in (select id from module where name = '{m}');\n" ++
         s!"delete from module where name = '{m}';\n"
@@ -169,7 +170,10 @@ private def attachStatements (dbPath : String) : IO Unit :=
 update decl_info set stmt = s.stmt
   from decl_stmt_in s
   join decl_range r on r.module = s.module and r.sl1 = s.sl1 and r.sc1 = s.sc1
-  where decl_info.name = r.name and decl_info.module = r.module;
+  where decl_info.name = r.name and decl_info.module = r.module and s.stmt != '';
+update decl_range set l1 = s.l1, c1 = s.c1, l2 = s.l2, c2 = s.c2
+  from decl_stmt_in s
+  where decl_range.module = s.module and decl_range.sl1 = s.sl1 and decl_range.sc1 = s.sc1;
 delete from decl_stmt_in;
 commit;"
 
@@ -306,6 +310,7 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
   Db.importRows dbPath "decl_stmt_in" stmtRows
   Db.importRows dbPath "src_ref" groups[2]!
   Db.importRows dbPath "open_ns" groups[3]!
+  Db.importRows dbPath "use_attr" groups[4]!
   internStagedNodes dbPath
   attachStatements dbPath
   let failedNames := failed.foldl (fun (s : Std.HashSet String) (n, _) => s.insert n) ∅

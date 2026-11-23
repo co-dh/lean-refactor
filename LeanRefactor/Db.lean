@@ -76,8 +76,8 @@ public def withIndexLock (r : Repo) (act : IO α) : IO α := do
 public def groupSep : String := "\x1d"
 
 /-- The groups a `syntax-rows` child prints, in order: `syntax_node_in`, `decl_stmt_in`, `src_ref`,
-    `open_ns`. -/
-public def childGroupCount : Nat := 4
+    `open_ns`, `use_attr`. -/
+public def childGroupCount : Nat := 5
 
 /-- The records of each group a `syntax-rows` child printed.  A child that failed prints nothing,
     and that is an error, never `childGroupCount` empty groups: those read as a module with no rows. -/
@@ -111,7 +111,7 @@ public def cell (h : UInt64) : String :=
     `ensureSchema` reacts by deleting the database, and that is the point: a refresh re-extracts only
     the modules whose artefacts changed, so after a keying change the untouched modules would keep
     rows computed by the old algorithm and a grouping query would silently mix two generations. -/
-public def schemaVersion : String := "12"
+public def schemaVersion : String := "13"
 
 /-- The complete DDL (given below verbatim). -/
 public def schemaSql : String :=
@@ -209,7 +209,16 @@ create table syntax_node_in (
 
 -- Where the same child's statements land, keyed by the start of the declaration's name token, until
 -- the refresh joins them through `decl_range` onto the mangled name `decl_info` goes by.
-create table decl_stmt_in (module text, sl1 int, sc1 int, stmt text);
+-- `l1 c1 l2 c2` is the whole declaration's range from the syntax tree, from its first modifier (docstring,
+-- attributes) to its last token; it replaces `decl_range`'s `.ilean` range, which starts at the keyword for
+-- some forms.  `stmt` is '' for a declaration with no signature.
+create table decl_stmt_in (module text, sl1 int, sc1 int, l1 int, c1 int, l2 int, c2 int, stmt text);
+
+-- `name` is used by `user` through an attribute registration (`@[csimp]` theorem used by the constant it
+-- replaces, `@[implemented_by name]` on `user`): a use no term holds and no `.ilean` row records, so it has
+-- no position and cannot sit in `use_site`, whose rows `rename` edits.  `attr` says which.
+create table use_attr (module text, name text, user text, attr text);
+create index i_use_attr_name on use_attr(name);
 
 -- Every constant `module`'s elaboration names in its info trees, and the module `dst` declaring it.
 -- A superset of what `dep` keeps: `#eval`, `#check`, `#guard` and a dropped `simp` lemma name a

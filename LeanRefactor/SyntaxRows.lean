@@ -29,6 +29,9 @@ public structure Rows where
   stmts : Array String
   /-- `src_ref` records: every constant the info trees name, with its declaring module. -/
   refs  : Array String
+  /-- `use_attr` records: a constant an attribute registration of this module names, with the
+      declaration that carries the attribute. -/
+  attrs : Array String
   /-- `open_ns` records: every namespace in force, with each module that declares it. -/
   opens : Array String
 
@@ -98,12 +101,15 @@ public def nodesOfCommands (commands : Array Syntax) : Array Node := Id.run do
     (fun (n, acc) cmd => let (n, acc, _, _) := walk cmd (-1) n acc; (n, acc)) (0, #[])
   nodes
 
-/-- One declaration's signature as the tree gives it: where its NAME token starts, and the byte
-    range of the `declSig`/`optDeclSig` beside it. -/
+/-- One declaration as the tree gives it: where its NAME token starts, the byte range of the
+    `declSig`/`optDeclSig` beside it (empty for `def f := e`), and the range of the whole
+    `declaration` node, which starts at its `declModifiers` (docstring, attributes, visibility). -/
 private structure Sig where
   name : String.Pos.Raw
   b0 : String.Pos.Raw
   b1 : String.Pos.Raw
+  lo : String.Pos.Raw
+  hi : String.Pos.Raw
 
 /-- The direct children with `optional`'s `null` wrapper looked through: an instance's name is
     `optional declId`, so it sits one level below every other declaration form's. -/
@@ -112,7 +118,7 @@ private def parts (stx : Syntax) : Array Syntax :=
 
 /-- The signature beside a declaration's name, when this node is a declaration form at all.  Name
     and signature are SIBLINGS, which reads the pair off without knowing how each form is spelled. -/
-private def sigOf (stx : Syntax) : Option Sig := do
+private def sigOf (outer : String.Pos.Raw × String.Pos.Raw) (stx : Syntax) : Option Sig := do
   let args := parts stx
   let name ← match args.find? (·.isOfKind ``Lean.Parser.Command.declId) with
     | some declId => declId.getPos?
@@ -121,18 +127,23 @@ private def sigOf (stx : Syntax) : Option Sig := do
     | none => args.findSome? fun a => match a with
         | .atom _ "instance" => a.getPos?
         | _ => none
-  let sig ← args.find? fun a =>
-    a.isOfKind ``Lean.Parser.Command.declSig || a.isOfKind ``Lean.Parser.Command.optDeclSig
-  let range ← sig.getRange?
-  -- `def f := e` has an EMPTY `optDeclSig`, and an empty range says nothing.
-  guard (range.start.byteIdx < range.stop.byteIdx)
-  return { name, b0 := range.start, b1 := range.stop }
+  -- `def f := e` has an EMPTY `optDeclSig` and a `structure` has none: no statement, but the
+  -- declaration still has a range, which is what `decl_range` takes from here.
+  let range := ((args.find? fun a =>
+    a.isOfKind ``Lean.Parser.Command.declSig || a.isOfKind ``Lean.Parser.Command.optDeclSig) >>=
+    (·.getRange?)).getD ⟨name, name⟩
+  return { name, b0 := range.start, b1 := range.stop, lo := outer.1, hi := outer.2 }
 
 /-- Every declaration signature under `stx`.  Recursive because declarations nest: a `mutual` block
     and a `declaration`'s modifiers both stand between a command and the form that carries a name. -/
-private partial def sigs (stx : Syntax) : Array Sig :=
-  let here := match sigOf stx with | some s => #[s] | none => #[]
-  stx.getArgs.foldl (fun acc child => acc ++ sigs child) here
+private partial def sigs (outer : Option (String.Pos.Raw × String.Pos.Raw)) (stx : Syntax) : Array Sig :=
+  -- The nearest enclosing `declaration` is the whole declaration; a form outside one is its own.
+  let own := (stx.getRange?).map fun r => (r.start, r.stop)
+  let outer := if stx.isOfKind ``Lean.Parser.Command.declaration then own else outer
+  let here := match outer <|> own with
+    | some o => match sigOf o stx with | some s => #[s] | none => #[]
+    | none => #[]
+  stx.getArgs.foldl (fun acc child => acc ++ sigs outer child) here
 
 /-- Every proper prefix of `n`, innermost first; `anonymous` included, which no `open` can name. -/
 private def ancestors : Name → List Name
@@ -187,6 +198,23 @@ private def needRows (moduleName : String) (cmd : Elab.Command.State)
     if opened.contains ns then homes := homes.insert (ns, moduleName.toName)
   return (refs, homes.toArray.map fun (ns, m) => Db.row #[moduleName, toString ns, toString m])
 
+/-- The uses an attribute registration makes, read off the elaborated environment: a `@[csimp]`
+    theorem is used by the constant it replaces (its statement `@f = @g` names `f`), and an
+    `@[implemented_by g]` constant `f` uses `g`.  Neither occurs in any term, so no `.ilean` row and
+    no `dep` edge says the theorem or `g` is used, and a dead-declaration query deletes it.
+    One record `(module, used, user, attribute)` per registration made by THIS module's constants. -/
+private def attrRows (moduleName : String) (env : Environment) : Array String :=
+  let local? (n : Name) := (env.getModuleIdxFor? n).isNone
+  let csimp := (Compiler.CSimp.ext.getState env).thmNames.toList.filterMap fun thm => do
+    guard (local? thm)
+    let (_, .const f _, _) ← (← env.find? thm).type.eq? | none
+    pure (Db.row #[moduleName, toString thm, toString f, "csimp"])
+  let implBy := env.constants.map₂.foldl (init := #[]) fun acc n _ =>
+    match Compiler.getImplementedBy? env n with
+    | some impl => acc.push (Db.row #[moduleName, toString impl, toString n, "implemented_by"])
+    | none => acc
+  csimp.toArray ++ implBy
+
 /-- Elaborate `path` against its imports and flatten every command it parsed.
 
     One file, one process: the caller forks. Elaborating in a loop retains an `Environment` per file
@@ -221,15 +249,20 @@ public def ofFile (path moduleName : String) (skipRuns : Bool) : IO (Option Rows
   -- fails to elaborate is exactly the file a refactor is about to be pointed at.
   -- The name position is in the 0-based UTF-16 coordinates `.ilean` records, because `decl_range`
   -- is what the index joins these statements against and that is the only key both sides share.
-  let stmts := (frontend.commands.foldl (fun acc cmd => acc ++ sigs cmd) #[]).map fun s =>
+  -- The same coordinates for the declaration's whole range: `decl_range` takes it from here, since
+  -- `.ilean`'s own range starts at the declaration keyword for some forms and omits the attributes.
+  let stmts := (frontend.commands.foldl (fun acc cmd => acc ++ sigs none cmd) #[]).map fun s =>
     let pos := inputCtx.fileMap.utf8PosToLspPos s.name
-    Db.row #[moduleName, toString pos.line, toString pos.character,
+    let lo := inputCtx.fileMap.utf8PosToLspPos s.lo
+    let hi := inputCtx.fileMap.utf8PosToLspPos s.hi
+    Db.row #[moduleName, toString pos.line, toString pos.character, toString lo.line,
+             toString lo.character, toString hi.line, toString hi.character,
              String.Pos.Raw.extract source s.b0 s.b1]
   let trees := frontend.commandState.infoState.trees.toArray
   let (references, _) ← (Server.findModuleRefs inputCtx.fileMap trees).toLspModuleRefs
   let (refs, opens) := needRows moduleName frontend.commandState
     (Elaborate.unrecordedIdents inputCtx.fileMap references trees frontend.commands)
-  return some { stmts, refs, opens, nodes := (nodesOfCommands frontend.commands).map (fun n =>
+  return some { stmts, refs, opens, attrs := attrRows moduleName frontend.commandState.env, nodes := (nodesOfCommands frontend.commands).map (fun n =>
     Db.row #[moduleName, toString n.id, toString n.parent, n.kind, toString n.b0, toString n.b1,
              Db.cell n.hash, toString n.nodes]) }
 
