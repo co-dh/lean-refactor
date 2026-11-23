@@ -2,6 +2,7 @@ module
 
 import Lean
 public import LeanRefactor.Db
+import LeanRefactor.Elaborate
 import LeanRefactor.Fork
 import LeanRefactor.IleanRows
 import LeanRefactor.OleanRows
@@ -216,6 +217,25 @@ private def compare (dbPath : String) (dir : System.FilePath) (packages : Array 
   let stored ← storedModules dbPath fun source => packageOf packages source == me
   return (scanned, staleModules scanned stored, removedModules scanned stored, orphaned)
 
+/-- Build the stale modules whose last build used a library that was rebuilt since (a `.lake` seeded
+    from another tree, then partly rebuilt): each `syntax-rows` child would fail on it, once per module.
+    ONE `lake build` of them, before the children start, because children that each build the shared
+    imports race on the same artefacts.  True when it built, so the caller compares again. -/
+private def rebuildMixed (stale : Array Module) : IO Bool := do
+  let mut mixed : Array String := #[]
+  for m in stale do
+    let file := Elaborate.setupFile m.srcName
+    unless ← file.pathExists do continue
+    try Elaborate.checkLibraries m.source m.srcName (← ModuleSetup.load file)
+    catch _ => mixed := mixed.push m.name
+  if mixed.isEmpty then return false
+  let args := #["build"] ++ mixed.map ("+" ++ ·)
+  IO.eprintln s!"{mixed.size} stale module(s) were built against a library rebuilt since; running `lake {" ".intercalate args.toList}`"
+  let out ← IO.Process.output { cmd := "lake", args }
+  unless out.exitCode == 0 do
+    throw <| IO.userError s!"`lake {" ".intercalate args.toList}` exited {out.exitCode}:\n{out.stdout}{out.stderr}"
+  return true
+
 /-- Refresh the index at `dbPath` from this package's `Db.buildDir`.
     Returns (modules re-extracted, modules dropped, source-less artefacts skipped).
 
@@ -231,7 +251,9 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
     (me : Option System.FilePath) : IO (Nat × Nat × Nat) := do
   let buildDir := Db.buildDir
   _ ← Db.ensureSchema dbPath
-  let (_, stale, removed, orphaned) ← compare dbPath "." packages me
+  let mut cmp ← compare dbPath "." packages me
+  if ← rebuildMixed cmp.2.1 then cmp ← compare dbPath "." packages me
+  let (_, stale, removed, orphaned) := cmp
   deletePartitions dbPath (stale.map (·.name) ++ removed)
   let mut declRanges := #[]
   let mut useSites := #[]

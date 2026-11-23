@@ -76,6 +76,10 @@ public def checkLibraries (path : String) (mainModule : Name) (setup : ModuleSet
           {copy} is at {now}: .lake mixes two builds, and loading the library would run native code \
           compiled against another form of the `.olean`s it is imported with.  {fix}"
 
+/-- Where lake wrote `mainModule`'s setup at its last build. -/
+public def setupFile (mainModule : Name) : System.FilePath :=
+  mainModule.components.foldl (fun p c => p / c.toString) (System.FilePath.mk Db.irDir) |>.addExtension "setup.json"
+
 /-- The setup lake handed `lean` when it last built `mainModule`: `.lake/build/ir/<M>.setup.json`,
     checked against the libraries on disk.  The last build's and not a fresh `lake setup-file`'s,
     because that one BUILDS the imports first and the tool reads the artefacts on disk as they are;
@@ -83,8 +87,7 @@ public def checkLibraries (path : String) (mainModule : Name) (setup : ModuleSet
     `refresh` is for the operations that run on a module that does not build (its imports changed
     under it): there the last build's setup is out of date by construction, so lake's is taken. -/
 public def setupOf (path : String) (mainModule : Name) (refresh := false) : IO ModuleSetup := do
-  let file := mainModule.components.foldl (fun p c => p / c.toString) (System.FilePath.mk Db.irDir)
-    |>.addExtension "setup.json"
+  let file := setupFile mainModule
   unless ← file.pathExists do return ← lakeSetupFile path file
   let setup ← ModuleSetup.load file
   try checkLibraries path mainModule setup
