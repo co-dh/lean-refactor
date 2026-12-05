@@ -1,0 +1,20 @@
+[
+  {
+    "id": "CLONES",
+    "mark": "▶",
+    "what": "在 index 里给函数体内的每段子表达式算指纹，找出被复制到多个函数里的代码；新写函数时由 hook 把已有的相似代码给 agent 看。",
+    "content": "subterm clone fingerprints in the lean-refactor index, then a hook/gate showing them before a new def lands",
+    "note": "Owner picked H 2026-12-05: structural fingerprints + hook first, embeddings only if these miss. Acceptance case: the one-source dense loop copied 5x (Ew.floor/castTo/tick, Ew.chain, ComposeKey.stageRun), removed in rel ed24e84; whole-decl <code>skel</code> cannot match it (copies are subterms, differ in the step constant). Unit 1 (sonnet, lean-refactor wt /data/tmp/clones/wt branch clones): clone rows + fixture. Next: query command + precision on rel, then the gate/hook. 2026-12-05 owner: lean-refactor already has it, the syntax_node.hash subtree key (identifiers blanked) and `dup --min-nodes`, plus skel/stmt_key; agent redirected to test the existing dup on the 5-copy fixture, no new table. Unit 1 result (lean-refactor clones e79703a, fixture scripts/fixtures/clones): existing dup groups only chain+stageRun (76 nodes); floor/castTo/tick stay alone, split by STEP arity (60/67/69 nodes), floor also by literal 8 + .toUInt64. Proposal (not built): second coarse syntax hash where an identifier-headed application in argument position hashes as head only; derived to catch 4 of 5, not floor; precision on rel unmeasured. Owner H 2026-12-05: coarse hash dispatched (same agent, branch clones, measure on rel into /data/tmp/clones/rel-index.db). Owner K 2026-12-05: approved local embedding model on CPU + Python for this test only; Qwen3-Embedding-0.6B Q8_0, corpus Rel/Kernel+KernelWF+Run decls + fixture, def- and fragment-level ranks (/data/tmp/clones/emb). GPU down: NVML driver/library mismatch (reboot). Coarse hash landed on lean-refactor clones 6deedd9 (chash/cnodes on syntax_node, schema v14, dup --coarse; test-clones.sh: castTo/tick/chain/stageRun one group, floor out). Index db path is fixed (.lake/build), so rel measurement runs in detached rel wt /data/tmp/clones/relwt (868d698, reflinked .lake, locked). Embedding (Qwen3-Embedding-0.6B, CPU, 193 ms/decl): every copy within rank 8 of the others except floor→stageRun 40; also found CocTest.dense, a real small copy below the 60-node floor.",
+    "deps": [],
+    "sha": null
+  },
+  {
+    "id": "GALOIS",
+    "mark": "▶",
+    "what": "找出仓库里那些其实是同一个通用定理实例的引理（伴随只是其中一种），用通用定理统一证明。",
+    "content": "adjunction concept in Rel.Core + witness search (MetaM unify) + stmt_key lookup of hand-proved instances",
+    "note": "Owner H 2026-12-05: fable designs first (doc/galois-design.zh.typ: concept, where it lives, search steps 1-2, hand probe), then run step 1 only. Index: no adjunction decl in rel, no Lake deps, 534 Iff theorems; le_ldiv_iff (Core/Div.lean:32) and Lang.ldivDen_iff (Den.lean:67) already restate one adjunction at two levels. Owner 2026-12-05: adjunction was only an example; fable rescoped to catalogue-free discovery (anti-unify statements + proof skeletons, premises name the structure), catalogue of known structures second. Design doc/generalise-design.zh.typ. Owner 2026-12-05: H (Galois le₁ le₂ l u, explicit relations), J (mechanism 1 shape/askel/dup --general first; Rel.Core structures chosen from its ranking). Embedding store open: D/E/F (lembed binary blocked by classifier).",
+    "deps": [],
+    "sha": null
+  }
+]
