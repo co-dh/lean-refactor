@@ -51,7 +51,7 @@ public def namingModules (dbPath declName : String) : IO (Array String) :=
 /-- Modules with a command inside namespace `ns` or under it, or with `ns` (or one under it) open. -/
 public def scopeModules (dbPath ns : String) : IO (Array String) :=
   Db.queryRows dbPath s!"select distinct module as m from open_ns
-where ns = '{Db.escaped ns}' or substr(ns, 1, {ns.utf8ByteSize + 1}) = '{Db.escaped ns}.'"
+where ns = '{Db.escaped ns}' or starts_with(ns, '{Db.escaped ns}.')"
     (·.getObjValAs? String "m" |>.toOption)
 
 /-- What each declaration whose user-facing name contains `fragment` SAYS: its name, the source path
@@ -211,21 +211,18 @@ interior as (
   ) t join grp g on g.h = t.ph
   where t.roots = 0 and t.kinds = 1 and g.c >= t.n
 )
-select b.nodes as nodes,
+select any_value(b.nodes) as nodes,
        json_group_array(m.source) as ss,
        json_group_array(b.b0) as b0s,
        json_group_array(b.b1) as b1s
 from big b join grp on grp.h = b.h join module m on m.id = b.md
 where b.h not in (select h from interior)
-group by b.h order by b.nodes desc, count(*) desc"
+group by b.h order by any_value(b.nodes) desc, count(*) desc"
   Db.queryRows dbPath sql fun row => do
     let nodes := (row.getObjValAs? Nat "nodes").toOption.getD 0
-    -- Each list is a JSON array, not cells joined by `Db.fieldSep`: sqlite3 3.45's `-json` writes a
-    -- control character as `u001f` with no backslash, so a joined list came back one unsplittable
-    -- string and every group reported no occurrence at all.
-    let list (α) [FromJson α] (col : String) : Option (List α) := do
-      let text ← (row.getObjValAs? String col).toOption
-      (Json.parse text >>= fromJson?).toOption
+    -- DuckDB's `json_group_array` returns a native JSON array under `-json`.
+    let list (α) [FromJson α] (col : String) : Option (List α) :=
+      (row.getObjValAs? (List α) col).toOption
     let sources := (← list String "ss").map here
     let b0s ← list Nat "b0s"
     let b1s ← list Nat "b1s"

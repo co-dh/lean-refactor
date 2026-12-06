@@ -153,7 +153,9 @@ private def deletePartitions (dbPath : String) (modules : Array String) : IO Uni
     prints one module in one process and knows nothing about the ids this database has handed out. -/
 private def internStagedNodes (dbPath : String) : IO Unit :=
   Db.exec dbPath "begin;
-insert or ignore into syntax_kind (name) select distinct kind from syntax_node_in;
+insert into syntax_kind (id, name)
+  select (select coalesce(max(id), 0) from syntax_kind) + row_number() over (order by kind), kind
+  from (select distinct kind from syntax_node_in where kind not in (select name from syntax_kind));
 insert into syntax_node (module, id, parent, kind, b0, b1, hash, nodes)
   select m.id, i.id, i.parent, k.id, i.b0, i.b1, i.hash, i.nodes
   from syntax_node_in i
@@ -458,7 +460,7 @@ public def run (full : Bool) (lakeArgs : Array String)
     -- A full extract stages every module's nodes and then deletes them, which leaves a quarter of a
     -- gigabyte of freed pages the file never gives back on its own.  Only on `full`: an incremental
     -- refresh's freelist is exactly what the NEXT refresh's staging writes into.
-    if full then Db.exec dbPath "vacuum;"
+    if full then Db.exec dbPath "checkpoint;"
     return 0
 
 /-- `lean-refactor index-package DB PKG PACKAGES…`, the child half of `freshen`: run in the package
