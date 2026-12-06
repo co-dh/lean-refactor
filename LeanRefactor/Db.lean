@@ -118,6 +118,11 @@ public def removeIfPresent (path : String) : IO Unit :=
     | .noFileOrDirectory .. => pure ()
     | e => throw e
 
+/-- Delete the database file and its `.wal` so a stale write-ahead log cannot be replayed into the fresh file. -/
+private def removeDbFiles (dbPath : String) : IO Unit := do
+  removeIfPresent dbPath
+  removeIfPresent (dbPath ++ ".wal")
+
 /-- One row: the cell values joined by `fieldSep`. -/
 public def row (cells : Array String) : String :=
   String.intercalate fieldSep cells.toList
@@ -598,7 +603,7 @@ public def ensureSchema (dbPath : String) : IO Bool := do
     return false
   else
     stopServer dbPath
-    removeIfPresent dbPath
+    removeDbFiles dbPath
     exec dbPath ("begin;\n" ++ schemaSql ++ s!"\ninsert into meta (key, value) values ('schema_version', '{schemaVersion}');\n" ++ viewSql ++ "\ncommit;")
     return true
 
