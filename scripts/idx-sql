@@ -4,12 +4,13 @@ set -eu
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
 duckdb="${LEAN_REFACTOR_DUCKDB:-duckdb}"
 db=.lake/build/refactor-index.duckdb
+custom_db=0
 fmt="-json"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) fmt="-noheader -list"; shift ;;
-    --db) [ $# -ge 2 ] || { echo "idx-sql: --db needs a path" >&2; exit 2; }; db=$2; shift 2 ;;
+    --db) [ $# -ge 2 ] || { echo "idx-sql: --db needs a path" >&2; exit 2; }; db=$2; custom_db=1; shift 2 ;;
     -*) echo "idx-sql: unknown option '$1'" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -42,6 +43,16 @@ $sql
 EOF
   "$duckdb" -no-agent $fmt -f "$tmp" 2>"$err"
 }
+
+is_repo_db() {
+  [ -f lakefile.lean ] || [ -f lakefile.toml ] || return 1
+  [ "$custom_db" -eq 0 ] && return 0
+  [ "$(readlink -m "$db")" = "$(readlink -m .lake/build/refactor-index.duckdb)" ]
+}
+
+if is_repo_db; then
+  db=$("$root/scripts/lean-refactor" freshen)
+fi
 
 [ -f "${db}.quack" ] || ensure_srv
 rc=0

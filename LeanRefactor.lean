@@ -5680,6 +5680,11 @@ def main (args : List String) : IO UInt32 := do
   -- `refreshedIndex?`, so the split-part guard has to be repeated here.
   | ["index"] => return ← if ← staleSplitParts then pure 1 else Index.run false lakeArgs builtIn
   | ["index", "--full"] => return ← if ← staleSplitParts then pure 1 else Index.run true lakeArgs builtIn
+  | ["freshen"] =>
+      let some dbPath ← refreshedIndex? (strict := true) | return 1
+      _ ← Db.ensureServer dbPath
+      IO.println dbPath
+      return 0
   -- The child half of `Index.freshen` for a package other than the caller's (`.` is the root).
   | "index-package" :: "--full" :: dbPath :: pkg :: packages =>
       return ← if ← staleSplitParts then pure 1 else
