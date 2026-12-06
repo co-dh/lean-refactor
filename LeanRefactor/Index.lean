@@ -411,6 +411,7 @@ public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
   let publish : IO Unit := do
     try
       Db.exec workPath "checkpoint;"
+      Db.removeIfPresent (dbPath ++ ".wal")
       IO.FS.rename workPath dbPath
       Db.removeIfPresent (workPath ++ ".wal")
     catch e =>
@@ -441,6 +442,7 @@ public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
       return (0, 0)
   -- Phase 1: create/copy `<db>.new` and ensure schema; any failure discards `<db>.new`.
   cleanup
+  if full then Db.removeIfPresent (dbPath ++ ".wal")
   if current then
     let cpOut ← IO.Process.output { cmd := "cp", args := #["--reflink=auto", dbPath, workPath] }
     unless cpOut.exitCode == 0 do
