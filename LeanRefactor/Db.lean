@@ -110,8 +110,7 @@ public def row (cells : Array String) : String :=
 public def escaped (name : String) : String :=
   name.replace "'" "''"
 
-/-- A hash as a cell.  The mask keeps it below 2^63: SQLite integers are signed 64-bit, and an
-    unmasked `UInt64` at or above 2^63 does not survive the import as an integer. -/
+/-- A hash as a cell, masked below 2^63 to fit DuckDB signed 64-bit `bigint` (`Nat` in JSON). -/
 public def cell (h : UInt64) : String :=
   toString (h &&& 0x7fffffffffffffff)
 
@@ -347,7 +346,7 @@ private def csvRecord (r : String) : String :=
   String.intercalate fieldSep ((r.splitOn fieldSep).map csvCell)
 
 /-- Bulk-load `fieldSep`-separated `records` into `table` via DuckDB `COPY`.
-    Empty strings stay `''`; `nullCell` loads as SQL NULL. -/
+    Empty strings stay `''`, so non-text columns must emit `nullCell` (never `""`) for SQL NULL. -/
 public def importRows (dbPath : String) (table : String) (records : Array String) : IO Unit := do
   unless records.isEmpty do
     let rowsTmp := s!"{dbPath}.{← IO.Process.getPID}.{table}.rows.tmp"
