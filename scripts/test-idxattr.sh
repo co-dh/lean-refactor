@@ -13,10 +13,24 @@
 set -e
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d)
-trap '"$root/scripts/lean-refactor" serve --stop >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+started=0
+cleanup() {
+  rc=$?
+  stop_rc=0
+  if [ "$started" = 1 ]; then
+    (cd "$work" && "$root/scripts/lean-refactor" serve --stop >/dev/null) || stop_rc=$?
+  fi
+  rm -rf "$work"
+  if [ "$rc" -eq 0 ] && [ "$stop_rc" -ne 0 ]; then
+    exit "$stop_rc"
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
 cp -r "$root/scripts/fixtures/idxattr"/. "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix
+started=1
 "$root/scripts/lean-refactor" index --full >/dev/null
 q() { "$root/scripts/idx-sql" --list "$1"; }
 
