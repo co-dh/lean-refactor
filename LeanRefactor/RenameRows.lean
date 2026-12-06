@@ -1,6 +1,6 @@
 module
 
-import Lean
+public import Lean
 public import LeanRefactor.Db
 import LeanRefactor.Elaborate
 
@@ -87,9 +87,12 @@ private def dataOfJson (j : Json) : Except String DataValue := do
   | t => throw s!"unknown option tag {t}"
 
 public def optionsJson (o : Options) : Json :=
-  .arr (o.entries.toArray.map fun (k, v) => .arr #[nameJson k, dataJson v])
+  .arr <| Id.run do
+    let mut a := #[]
+    for (k, v) in o do a := a.push (.arr #[nameJson k, dataJson v])
+    return a
 
-public def optionsOfJson (j : Json) : Except String Options :=
+public def optionsOfJson (j : Json) : Except String Options := do
   (← j.getArr?).foldlM (init := ({} : Options)) fun o e => do
     let a ← e.getArr?
     let some k := a[0]? | throw "option without a name"

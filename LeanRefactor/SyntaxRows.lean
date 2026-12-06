@@ -277,10 +277,11 @@ public def ofFile (path moduleName : String) (skipRuns : Bool) : IO (Option Rows
   let (references, _) ← (Server.findModuleRefs inputCtx.fileMap trees).toLspModuleRefs
   let (refs, opens) := needRows moduleName frontend.commandState
     (Elaborate.unrecordedIdents inputCtx.fileMap references trees frontend.commands)
-  return some { stmts, refs, opens,
-    scopes := RenameRows.scopeRows moduleName trees,
-    sites := RenameRows.siteRows moduleName inputCtx.fileMap references trees frontend.commands, attrs := attrRows moduleName frontend.commandState.env, nodes := (nodesOfCommands frontend.commands).map (fun n =>
-    Db.row #[moduleName, toString n.id, toString n.parent, n.kind, toString n.b0, toString n.b1,
-             Db.cell n.hash, toString n.nodes]) }
+  return some { stmts := stmts, refs := refs, opens := opens, attrs := attrRows moduleName frontend.commandState.env,
+                scopes := RenameRows.scopeRows moduleName trees,
+                sites := RenameRows.siteRows moduleName inputCtx.fileMap references trees frontend.commands,
+                nodes := (nodesOfCommands frontend.commands).map (fun n =>
+                  Db.row #[moduleName, toString n.id, toString n.parent, n.kind, toString n.b0, toString n.b1,
+                           Db.cell n.hash, toString n.nodes]) }
 
 end LeanRefactor.SyntaxRows
