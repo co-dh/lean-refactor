@@ -62,6 +62,7 @@ usage: lean-refactor command [args] [--in g] [--apply]
 query
   index [--full] [-K k=v]                 bring the index up to date: changed modules only, every package;
                                           fails naming each module edited since its last build
+  serve [--stop]                          start or stop the DuckDB Quack server for the repository index
   uses d                                  modules that use d
   stmt frag                               signatures of declarations whose name has frag in it
   dup [--min-nodes n]                     repeated source subtrees
@@ -69,6 +70,8 @@ query
     --same-proof                          ... declarations whose proof term has the same shape
   inspect d                               call sites of d
   graph [out.html]                        the dependency graph as one page (default refactor-graph.html)
+  halstead db m...                        n₁ n₂ N₁ N₂ V E per declaration of module m, from db (TSV; a total row per module)
+  halstead-diff nA dA nB dB m... [--only-b m...]  the same for two indexes, as markdown
 
 rename
   rename (old r)...                       old is a declaration, a module, a .lean file, or a notation token
@@ -142,11 +145,18 @@ guessed — write the module as its path to say which you meant.
 
 `--in` is the only file selector, and it only narrows.
 
-## SQLite index
+## DuckDB index
 
-`index` writes the derived cache at `.lake/build/refactor-index.db`. It is safe to delete: the next
-`index` recreates it. Positions in `decl_range` and `use_site` are zero-based UTF-16 LSP positions;
-`syntax_node.b0` and `b1` are byte offsets into the source file. The DDL is `LeanRefactor.Db.schemaSql`.
+`index` writes the derived cache at `.lake/build/refactor-index.duckdb`, owned by one detached
+DuckDB Quack server (`quack`/`httpfs` extensions; set `LEAN_REFACTOR_DUCKDB` if the binary is not
+`duckdb`). It is safe to delete after `lean-refactor serve --stop`: the next `index` recreates it.
+Positions in `decl_range` and `use_site` are zero-based UTF-16 LSP positions; `syntax_node.b0` and
+`b1` are byte offsets into the source file. The DDL is `LeanRefactor.Db.schemaSql`.
+
+The server is started on demand and records `port token pid` in `.lake/build/refactor-index.duckdb.quack`
+(mode `0600`); `lean-refactor serve [--stop]` starts or stops it explicitly. Every refresh writes in
+place inside one transaction per package, so concurrent readers see the previous committed index via
+snapshot isolation until commit, while concurrent `index` runs queue on `.lake/build/refactor-index.duckdb.lock`.
 
 The database stays up to date by itself: every command that reads it first runs the same freshness check
 as `index`, over every package of the repository (root and nested), because a query reads all their rows.
@@ -160,10 +170,13 @@ compiled) has unchanged artefacts and so stale rows: it is named with the `lake 
 it, and the command fails — a query exits nonzero, a rename falls back to per-file elaboration — rather than
 answering from those rows. So does a package with indexed rows but no build directory.
 
-A reader that bypasses the tool (`sqlite3` on the file) runs `lean-refactor index` first: on an unchanged
-repository it re-extracts nothing and returns in well under a second. `module.source` stays root-relative
-(`sub/Sub/X.lean`); `--full` discards the database and runs only from the root. A database found under a nested package is left
-from an older version of the tool: every run that refreshes the index names it on stderr as stale, and it can be deleted.
+A reader that bypasses the tool queries through the Quack server (`./scripts/idx-sql "<sql>"`, or
+`./scripts/idx-sql --list "<sql>"`; opening `.lake/build/refactor-index.duckdb` directly while the
+server holds it hits DuckDB's file lock) and runs `lean-refactor index` first: on an unchanged
+repository it re-extracts nothing and returns in well under a second. `module.source` stays
+root-relative (`sub/Sub/X.lean`); `--full` re-extracts every module in place and runs only from the
+root. A database found under a nested package is left from an older version of the tool: every run
+that refreshes the index names it on stderr as stale, and it can be deleted.
 
 The nine tables below are the whole readable schema. (Two more, `syntax_node_in` and
 `decl_stmt_in`, exist only inside a refresh: it fills them, interns their names into IDs, and empties
@@ -196,8 +209,8 @@ erDiagram
     text module PK
     text user_name "de-mangled"
     text stmt "signature as written"
-    int stmt_key "same statement"
-    int skel "same proof shape"
+    bigint stmt_key "same statement"
+    bigint skel "same proof shape"
   }
   decl_range {
     text name PK
@@ -215,10 +228,10 @@ erDiagram
     int in_type "1 = in src statement"
   }
   syntax_node {
-    int module PK "module.id"
-    int id PK "preorder index"
+    int module "module.id"
+    int id "preorder index"
     int kind FK "syntax_kind.id"
-    int hash "the dup key"
+    bigint hash "the dup key"
   }
   syntax_kind {
     integer id PK
@@ -232,7 +245,7 @@ erDiagram
 
 
 `decl_range` and `decl_info` share a key, one row each per declaration — where it sits on one side,
-what it says on the other. The `FK` marks are conventions, not constraints: SQLite enforces none
+what it says on the other. The `FK` marks are conventions, not constraints: DuckDB enforces none
 here, and `dep.dst` deliberately dangles for every constant that lives in Lean core rather than in
 this repository — a dangling target is a true fact about the dependency, not a defect.
 
@@ -253,7 +266,7 @@ this repository — a dangling target is a true fact about the dependency, not a
 | `ilean_hash` | text    | Hash of the module's `.ilean`, for detecting stale rows.     | `52deb1f0…`            |
 | `olean_hash` | text    | Hash of its `.olean`, likewise.                              | `872f1ebc…`            |
 
-`id` is assigned from `max(id) + 1`, never from `rowid`, which `vacuum` renumbers.
+`id` is assigned from `max(id) + 1`, never from internal row IDs.
 
 ### `syntax_kind` — interned parser node kinds
 
@@ -288,9 +301,9 @@ this repository — a dangling target is a true fact about the dependency, not a
 | **`module`** | text | Declaring module.                                  | `Freyd.S1_95`                      |
 | `kind`       | text | `thm`, `def`, `axiom`, `ind`, or `opaque`.         | `thm`                              |
 | `internal`   | int  | `1` for a compiler-written name (`eq_1`, `injEq`). | `0`                                |
-| `stmt`       | text | The signature as the source spells it.             | `{X Y Z : 𝒞} {m : X ⟶ Y} …`        |
-| `stmt_key`   | int  | Hash of the normalised statement.                  | `4220617423569220`                 |
-| `skel`       | int  | Hash of the proof term's shape.                    | `1874455213056551`                 |
+| `stmt`       | text   | The signature as the source spells it.             | `{X Y Z : 𝒞} {m : X ⟶ Y} …`        |
+| `stmt_key`   | bigint | Hash of the normalised statement.                  | `4220617423569220`                 |
+| `skel`       | bigint | Hash of the proof term's shape.                    | `1874455213056551`                 |
 | `skel_size`  | int  | Distinct nodes in that shape.                      | `312`                              |
 
 Query `user_name`: a private copy re-proving a public lemma is invisible under its mangled `name`.
@@ -317,7 +330,7 @@ reports by default.
 | `parent`        | text | The enclosing declaration, empty at command level. | `Freyd.Subobject.le`  |
 | `is_definition` | int  | `1` for the binding site, `0` for a use.           | `1`                   |
 
-Indexed on `name` and on `use_module`.
+Indexed on `name`.
 
 ### `dep` — which declaration names which, and in what face
 
@@ -331,7 +344,7 @@ Indexed on `name` and on `use_module`.
 
 The two faces decide what an edit must do: a private constant in a public *statement* is illegal
 where the same constant in the *proof* is fine. One row per pair, both flags set if named in both.
-Indexed on `src` and `dst`.
+Indexed on `dst`.
 
 ### `import_edge` — the import graph
 
@@ -349,17 +362,17 @@ group the others can collapse onto.
 
 | Column       | Type | Meaning                                                        | Example              |
 | ------------ | ---- | -------------------------------------------------------------- | -------------------- |
-| **`module`** | int  | `module.id`.                                                   | `1`                  |
-| **`id`**     | int  | Preorder index in the module; a subtree is a contiguous range. | `0`                  |
-| `parent`     | int  | Enclosing node's `id`, `-1` for a root command.                | `-1`                 |
-| `kind`       | int  | `syntax_kind.id`.                                              | `1`                  |
-| `b0`         | int  | Start byte offset in the source file.                          | `1572`               |
-| `b1`         | int  | End byte offset; a token's text is `source[b0:b1]`.            | `1605`               |
-| `hash`       | int  | Subtree hash, identifiers blanked — the `dup` key.             | `422061742356922016` |
-| `nodes`      | int  | Subtree size in nodes.                                         | `3`                  |
+| `module`     | int    | `module.id`.                                                   | `1`                  |
+| `id`         | int    | Preorder index in the module; a subtree is a contiguous range. | `0`                  |
+| `parent`     | int    | Enclosing node's `id`, `-1` for a root command.                | `-1`                 |
+| `kind`       | int    | `syntax_kind.id`.                                              | `1`                  |
+| `b0`         | int    | Start byte offset in the source file.                          | `1572`               |
+| `b1`         | int    | End byte offset; a token's text is `source[b0:b1]`.            | `1605`               |
+| `hash`       | bigint | Subtree hash, identifiers blanked — the `dup` key.             | `422061742356922016` |
+| `nodes`      | int    | Subtree size in nodes.                                         | `3`                  |
 
-`WITHOUT ROWID`, clustering by module. `hash` has no index deliberately — adding one measured
-158 MB for no speedup, since the query that groups on it also filters on `nodes` and scans anyway.
+Columnar storage clusters by module insertion order; `hash` has no index, since the clone query
+also filters on `nodes` and scans either way.
 
 ### `src_ref`, `open_ns` and the `module_need` view — what a module needs imported
 
@@ -371,14 +384,14 @@ child, which already elaborates the file.
 
 `module_need(src, dst, kind, grp)` is a view over them, `dep` and `syntax_node`: `kind` is `const`,
 `syntax`, `eval` or `open`, and `grp` is NULL except for `open`, where it names the namespace and any
-one row of the group suffices. It is a view (≈1 s), so it is never stale. For multi-step analysis
-first `create temp table t as select * from module_need` and query `t`: putting `in (select …)`
-filters around the view's joins makes sqlite pick a plan ~100× slower (measured: 130 s against 1 s).
+one row of the group suffices. It is a view (measured ~0.05 s on rel in DuckDB), so it is never stale.
 
 ### Queries
 
 What the tool asks the index, and what a person usefully asks it beyond the commands. Every one runs
-against `.lake/build/refactor-index.db` with `sqlite3`.
+through the Quack server with `./scripts/idx-sql "<sql>"` (printing JSON; pass `--list` for TSV/list
+output, or stop the server with `lean-refactor serve --stop` before opening `.lake/build/refactor-index.duckdb`
+directly).
 
 ```sql
 -- Where is it declared, and on what line?  (`stmt` does this, plus the signature.)
@@ -417,8 +430,8 @@ select distinct d.dst from dep d join decl_info i on i.name = d.dst
 -- fine, which is why this filters on `in_type`.
 select d.src, d.dst from dep d
   join decl_info i on i.name = d.src and i.module = d.module
- where d.in_type = 1 and d.dst like '\_private%' escape '\'
-   and i.name not like '\_private%' escape '\' and i.internal = 0;
+ where d.in_type = 1 and d.dst ilike '\_private%' escape '\'
+   and i.name not ilike '\_private%' escape '\' and i.internal = 0;
 
 -- Dependents that reach a declaration WITHOUT naming it: notation and macro expansion.  No edit is
 -- needed there, but a rename can still break them.  (`uses` reports this line.)

@@ -1684,7 +1684,7 @@ private def refreshedIndex? (strict := false) : IO (Option String) := do
   try
     -- Every package, not only this one: the query reads them all.  On stderr, so a query's own
     -- output stays parseable.
-    _ ← Db.withIndexLock repo (Index.freshen repo #[] strict builtIn IO.eprintln)
+    _ ← Index.freshen repo #[] strict builtIn IO.eprintln
     pure (some dbPath)
   catch e =>
     IO.eprintln s!"refactor index unavailable ({toString e}); falling back to per-file elaboration"
@@ -5470,6 +5470,7 @@ private def usage : String := String.intercalate "\n" [
   "query",
   row "index [--full] [-K k=v]" "bring the index up to date: changed modules only, every package;",
   row "" "fails naming each module edited since its last build",
+  row "serve [--stop]" "start or stop the DuckDB Quack server for the repository index",
   row "uses d" "modules that use d",
   row "stmt frag" "signatures of declarations whose name has frag in it",
   row "dup [--min-nodes n]" "repeated source subtrees",
@@ -5603,6 +5604,22 @@ def main (args : List String) : IO UInt32 := do
   -- Reads only the db and the sources it names, so it runs from any directory, before the `LEAN_PATH` check.
   if let "halstead" :: dbPath :: modules := args then return ← Halstead.run dbPath modules
   if let "halstead-diff" :: rest := args then return ← Halstead.runDiff rest
+  if args == ["serve"] then
+    let db := (← Db.locate).db
+    let info ← Db.ensureServer db
+    IO.println s!"serving {db} on quack:localhost:{info.port} (pid {info.pid})"
+    return 0
+  if args == ["serve", "--stop"] then
+    Db.stopServer (← Db.locate).db
+    return 0
+  if let ["serve", dbPath] := args then
+    let canon ← Db.canonicalDbPath dbPath
+    let info ← Db.ensureServer canon
+    IO.println s!"serving {canon} on quack:localhost:{info.port} (pid {info.pid})"
+    return 0
+  if let ["serve", "--stop", dbPath] := args then
+    Db.stopServer dbPath
+    return 0
   -- Flags mean the same thing for every command that takes them, so they are read once here rather
   -- than in each arm; that also makes their position in the argument list free.
   let apply := args.contains "--apply"
@@ -5663,10 +5680,18 @@ def main (args : List String) : IO UInt32 := do
   -- `refreshedIndex?`, so the split-part guard has to be repeated here.
   | ["index"] => return ← if ← staleSplitParts then pure 1 else Index.run false lakeArgs builtIn
   | ["index", "--full"] => return ← if ← staleSplitParts then pure 1 else Index.run true lakeArgs builtIn
+  | ["freshen"] =>
+      let some dbPath ← refreshedIndex? (strict := true) | return 1
+      _ ← Db.ensureServer dbPath
+      IO.println dbPath
+      return 0
   -- The child half of `Index.freshen` for a package other than the caller's (`.` is the root).
+  | "index-package" :: "--full" :: dbPath :: pkg :: packages =>
+      return ← if ← staleSplitParts then pure 1 else
+        Index.runPackage dbPath (if pkg == "." then none else some pkg) (packages.toArray.map System.FilePath.mk) true
   | "index-package" :: dbPath :: pkg :: packages =>
       return ← if ← staleSplitParts then pure 1 else
-        Index.runPackage dbPath (if pkg == "." then none else some pkg) (packages.toArray.map System.FilePath.mk)
+        Index.runPackage dbPath (if pkg == "." then none else some pkg) (packages.toArray.map System.FilePath.mk) false
   -- The child half of the index's syntax-tree pass: elaborate `path`, print its `syntax_node`
   -- records and then its `decl_stmt_in` records (cells joined by `fieldSep`, records by
   -- `recordSep`, the two groups by `groupSep`) on stdout, and exit.  Only the index driver calls

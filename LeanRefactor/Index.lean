@@ -128,62 +128,50 @@ private def removedModules (scanned : Array Module) (stored : Std.HashMap String
   let scannedNames := scanned.foldl (fun (s : Std.HashSet String) m => s.insert m.name) ∅
   stored.fold (fun acc name _ => if scannedNames.contains name then acc else acc.push name) #[]
 
-/-- Delete every partition row owned by `modules`, in one transaction. Single quotes in a module
-    name are escaped by doubling, as SQL string literals require. -/
-private def deletePartitions (dbPath : String) (modules : Array String) : IO Unit := do
-  unless modules.isEmpty do
-    let mut sql := "begin;\n"
-    for m in modules do
-      let m := m.replace "'" "''"
-      sql := sql ++ s!"delete from decl_range where module = '{m}';\n" ++
-        s!"delete from decl_info where module = '{m}';\n" ++
-        s!"delete from use_site where use_module = '{m}';\n" ++
-        s!"delete from dep where module = '{m}';\n" ++
-        s!"delete from import_edge where src = '{m}';\n" ++
-        s!"delete from src_ref where module = '{m}';\n" ++
-        s!"delete from open_ns where module = '{m}';\n" ++
-        s!"delete from use_attr where module = '{m}';\n" ++
-        -- Before the `module` row it points at, or the id is gone and the nodes are orphans.
-        s!"delete from syntax_node where module in (select id from module where name = '{m}');\n" ++
-        s!"delete from module where name = '{m}';\n"
-    Db.exec dbPath (sql ++ "commit;")
+/-- SQL deleting every partition row owned by `modules` in one scan per table (for one refresh tx). -/
+private def deletePartitionsSql (modules : Array String) : String :=
+  if modules.isEmpty then "" else
+  let list := String.intercalate ", " (modules.toList.map fun m => s!"'{Db.escaped m}'")
+  s!"delete from decl_range where module in ({list});\n" ++
+  s!"delete from decl_info where module in ({list});\n" ++
+  s!"delete from use_site where use_module in ({list});\n" ++
+  s!"delete from dep where module in ({list});\n" ++
+  s!"delete from import_edge where src in ({list});\n" ++
+  s!"delete from src_ref where module in ({list});\n" ++
+  s!"delete from open_ns where module in ({list});\n" ++
+  s!"delete from use_attr where module in ({list});\n" ++
+  -- Before the `module` rows they point at, or the ids are gone and the nodes are orphans.
+  s!"delete from syntax_node where module in (select id from module where name in ({list}));\n" ++
+  s!"delete from module where name in ({list});\n"
 
-/-- Move one refresh's staged syntax rows into `syntax_node`, interning the module name and the node
-    kind on the way.  Both are joins, not lookups the caller could have done: a `syntax-rows` child
-    prints one module in one process and knows nothing about the ids this database has handed out. -/
-private def internStagedNodes (dbPath : String) : IO Unit :=
-  Db.exec dbPath "begin;
-insert or ignore into syntax_kind (name) select distinct kind from syntax_node_in;
+/-- SQL moving one batch's staged syntax rows into `syntax_node`, interning module/kind ids. -/
+private def internStagedNodesSql : String :=
+"insert into syntax_kind (id, name)
+  select (select coalesce(max(id), 0) from syntax_kind) + row_number() over (order by kind), kind
+  from (select distinct kind from syntax_node_in where kind not in (select name from syntax_kind));
 insert into syntax_node (module, id, parent, kind, b0, b1, hash, nodes)
   select m.id, i.id, i.parent, k.id, i.b0, i.b1, i.hash, i.nodes
   from syntax_node_in i
   join module m on m.name = i.module
   join syntax_kind k on k.name = i.kind;
-delete from syntax_node_in;
-commit;"
+delete from syntax_node_in;\n"
 
-/-- Move one refresh's staged statements onto `decl_info`.  Also a join, and for the same reason:
-    the child read the source, so it knows a position, never the `_private.`-mangled name the row
-    is keyed by — `decl_range`, keyed by both, is what turns the one into the other. -/
-private def attachStatements (dbPath : String) : IO Unit :=
-  Db.exec dbPath "begin;
-update decl_info set stmt = s.stmt
+/-- SQL moving one batch's staged statements onto `decl_info` and refining `decl_range`. -/
+private def attachStatementsSql : String :=
+"update decl_info set stmt = s.stmt
   from decl_stmt_in s
   join decl_range r on r.module = s.module and r.sl1 = s.sl1 and r.sc1 = s.sc1
   where decl_info.name = r.name and decl_info.module = r.module and s.stmt != '';
 update decl_range set l1 = s.l1, c1 = s.c1, l2 = s.l2, c2 = s.c2
   from decl_stmt_in s
   where decl_range.module = s.module and decl_range.sl1 = s.sl1 and decl_range.sc1 = s.sc1;
-delete from decl_stmt_in;
-commit;"
+delete from decl_stmt_in;\n"
 
-/-- Write the hash pair of each of `modules`, in one transaction: the last write of a refresh, so a
-    module counts as up to date only once every row of it is in. -/
-private def recordHashes (dbPath : String) (modules : Array Module) : IO Unit := do
-  unless modules.isEmpty do
-    Db.exec dbPath <| modules.foldl (init := "begin;\n") (fun sql m =>
-      sql ++ s!"update module set ilean_hash = '{Db.escaped m.ileanHash}', olean_hash = \
-        '{Db.escaped m.oleanHash}' where name = '{Db.escaped m.name}';\n") ++ "commit;"
+/-- SQL writing the hash pair of each of `modules`, marking them up to date at commit. -/
+private def recordHashesSql (modules : Array Module) : String :=
+  modules.foldl (init := "") fun sql m =>
+    sql ++ s!"update module set ilean_hash = '{Db.escaped m.ileanHash}', olean_hash = \
+      '{Db.escaped m.oleanHash}' where name = '{Db.escaped m.name}';\n"
 
 /-- The runtime's fixed line when an allocation fails (`lean_internal_panic_out_of_memory`).  The
     exit code is a plain 1, so this line is the only thing that tells an OOM from any other failure. -/
@@ -252,72 +240,84 @@ private def rebuildMixed (stale : Array Module) : IO Bool := do
     stored modules whose source `packageOf` places in `me`, and stores its sources root-relative, so
     one database answers for every package of the repository. -/
 public def refresh (dbPath : String) (packages : Array System.FilePath)
-    (me : Option System.FilePath) : IO (Nat × Nat × Nat) := do
+    (me : Option System.FilePath) (full : Bool := false) : IO (Nat × Nat × Nat) := do
   let buildDir := Db.buildDir
-  _ ← Db.ensureSchema dbPath
   let mut cmp ← compare dbPath "." packages me
-  if ← rebuildMixed cmp.2.1 then cmp ← compare dbPath "." packages me
-  let (_, stale, removed, orphaned) := cmp
-  deletePartitions dbPath (stale.map (·.name) ++ removed)
+  let mut stale := if full then cmp.1 else cmp.2.1
+  if ← rebuildMixed stale then
+    cmp ← compare dbPath "." packages me
+    stale := if full then cmp.1 else cmp.2.1
+  let (_, _, removed, orphaned) := cmp
+  if stale.isEmpty && removed.isEmpty then
+    return (0, 0, orphaned)
   let mut useSites := #[]
   for m in stale do
     let rows ← IleanRows.ofIlean (System.FilePath.mk buildDir / System.FilePath.mk m.relPath)
     useSites := useSites ++ rows.useSites
   -- ONE import for the whole stale set: the memory rule of this project is one environment per
   -- refresh, never one per module.
-  -- One import for the whole batch means one unimportable module takes the batch with it, so say
-  -- which repository state caused it rather than letting Lean's bare search-path error surface.
   let oleanRows ← if stale.isEmpty then pure { declInfos := #[], declRanges := #[], deps := #[], imports := #[] } else
     try OleanRows.ofModules (stale.map (·.srcName))
     catch e => throw <| IO.userError s!"cannot import the modules to index: {e}\n\
       the build directory holds an artefact whose imports no longer resolve; \
       rebuild with `lake build`, or delete the stale artefacts under {buildDir}"
-  -- Each module's syntax tree is one full elaboration, so one process must not hold the
-  -- environments of many files — measured at 18.3 GB on this repository — and every tree is built
-  -- in a CHILD process that prints the flattened rows and exits.  The child is THIS binary, not
-  -- `lake exe`: the parent is by construction the up-to-date build.  A child that dies leaves its
-  -- module without hashes, so the next refresh retries it, and the refresh throws naming it.
-  let self := (← IO.appPath).toString
-  Db.importRows dbPath "decl_range" oleanRows.declRanges
-  Db.importRows dbPath "use_site" useSites
-  Db.importRows dbPath "decl_info" oleanRows.declInfos
-  Db.importRows dbPath "dep" oleanRows.deps
-  Db.importRows dbPath "import_edge" oleanRows.imports
-  -- The `module` rows go in BEFORE the syntax nodes that intern their names against them, but with
-  -- EMPTY hashes: the hashes are what marks a module up to date, so `recordHashes` writes them last,
-  -- and a write that fails anywhere before it leaves every module stale.
-  -- Numbering from the largest id ever handed out, not from the row count: a module deleted and
-  -- re-inserted must get a fresh id, or the untouched modules' syntax nodes point at the wrong one.
+  -- Numbering from the largest id ever handed out: a deleted and re-inserted module needs a fresh id.
   let firstId ← (· + 1) <$> Db.queryNat dbPath "select coalesce(max(id), 0) as m from module;" "m"
-  Db.importRows dbPath "module" (stale.mapIdx fun i m => Db.row #[toString (firstId + i), m.name, (me.map (· / m.source |>.toString)).getD m.source, "", ""])
-  -- The children's rows are staged BATCH by batch, never all held at once: a child prints about 2 KB per
-  -- source line (measured on 30 Mathlib modules), so the whole of Mathlib would be gigabytes of text in
-  -- this process.  A batch is `scanJobs * 8` modules; `decl_range`/`decl_info` and the `module` rows are
-  -- already in, which `internStagedNodes` and `attachStatements` join against, once per batch.
+  let moduleRows := stale.mapIdx fun i m =>
+    Db.row #[toString (firstId + i), m.name, (me.map (· / m.source |>.toString)).getD m.source, "", ""]
+  let self := (← IO.appPath).toString
+  let pid ← IO.Process.getPID
+  let tmpRef ← IO.mkRef (#[] : Array String)
   let mut failed : Array (String × String) := #[]
-  let size := (← scanJobs) * 8
-  for i in [0:(stale.size + size - 1) / size] do
-    let batch := stale.extract (i * size) ((i + 1) * size)
-    let outputs ← mapFilesParallel (← scanJobs) (batch.map (·.source)) fun path =>
-      tryCatch (IO.Process.output { cmd := self, args := #["syntax-rows", path] }) fun e =>
-        throw <| IO.userError s!"{path}: cannot spawn the `syntax-rows` child: {e}"
-    let mut groups : Array (Array String) := Array.replicate Db.childGroupCount #[]
-    for (m, output) in batch.zip outputs do
-      unless output.stderr.isEmpty do IO.eprint output.stderr
-      let parsed ← if output.exitCode == 0 then pure (Db.childGroups output.stdout)
-        else Except.error <$> childCause output
-      match parsed with
-      | .ok gs => groups := (groups.zip gs).map fun (a, b) => a ++ b
-      | .error cause => failed := failed.push (m.name, cause)
-    Db.importRows dbPath "syntax_node_in" groups[0]!
-    Db.importRows dbPath "decl_stmt_in" groups[1]!
-    Db.importRows dbPath "src_ref" groups[2]!
-    Db.importRows dbPath "open_ns" groups[3]!
-    Db.importRows dbPath "use_attr" groups[4]!
-    internStagedNodes dbPath
-    attachStatements dbPath
-  let failedNames := failed.foldl (fun (s : Std.HashSet String) (n, _) => s.insert n) ∅
-  recordHashes dbPath (stale.filter (!failedNames.contains ·.name))
+  try
+    let stage (tag table : String) (records : Array String) : IO String := do
+      if records.isEmpty then return ""
+      let p := s!"{dbPath}.{pid}.{tag}.{table}.rows.tmp"
+      tmpRef.modify (·.push p)
+      Db.writeCsvTmp p records
+      return Db.copySql table p
+    let mut txSql := "begin;\n" ++
+      "delete from syntax_node_in;\n" ++
+      "delete from decl_stmt_in;\n" ++
+      deletePartitionsSql (stale.map (·.name) ++ removed)
+    for (table, recs) in [
+        ("decl_range", oleanRows.declRanges),
+        ("use_site", useSites),
+        ("decl_info", oleanRows.declInfos),
+        ("dep", oleanRows.deps),
+        ("import_edge", oleanRows.imports),
+        ("module", moduleRows)] do
+      txSql := txSql ++ (← stage "core" table recs)
+    let size := (← scanJobs) * 8
+    unless stale.isEmpty do
+      for i in [0:(stale.size + size - 1) / size] do
+        let batch := stale.extract (i * size) ((i + 1) * size)
+        let outputs ← mapFilesParallel (← scanJobs) (batch.map (·.source)) fun path =>
+          tryCatch (IO.Process.output { cmd := self, args := #["syntax-rows", path] }) fun e =>
+            throw <| IO.userError s!"{path}: cannot spawn the `syntax-rows` child: {e}"
+        let mut groups : Array (Array String) := Array.replicate Db.childGroupCount #[]
+        for (m, output) in batch.zip outputs do
+          unless output.stderr.isEmpty do IO.eprint output.stderr
+          let parsed ← if output.exitCode == 0 then pure (Db.childGroups output.stdout)
+            else Except.error <$> childCause output
+          match parsed with
+          | .ok gs => groups := (groups.zip gs).map fun (a, b) => a ++ b
+          | .error cause => failed := failed.push (m.name, cause)
+        let s0 ← stage s!"b{i}" "syntax_node_in" groups[0]!
+        let s1 ← stage s!"b{i}" "decl_stmt_in" groups[1]!
+        let s2 ← stage s!"b{i}" "src_ref" groups[2]!
+        let s3 ← stage s!"b{i}" "open_ns" groups[3]!
+        let s4 ← stage s!"b{i}" "use_attr" groups[4]!
+        unless s0.isEmpty do txSql := txSql ++ s0 ++ internStagedNodesSql
+        unless s1.isEmpty do txSql := txSql ++ s1 ++ attachStatementsSql
+        txSql := txSql ++ s2 ++ s3 ++ s4
+    let failedNames := failed.foldl (fun (s : Std.HashSet String) (n, _) => s.insert n) ∅
+    txSql := txSql ++ recordHashesSql (stale.filter (!failedNames.contains ·.name)) ++ "commit;\n"
+    -- One transaction per refresh: concurrent Quack readers see the previous index until commit.
+    Db.exec dbPath txSql
+    Db.checkpoint dbPath
+  finally
+    for f in ← tmpRef.get do Db.removeIfPresent f
   unless failed.isEmpty do
     throw <| IO.userError <| String.intercalate "\n" <|
       (failed.map fun (n, cause) => s!"{n}: {cause}").toList ++
@@ -328,9 +328,9 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
 /-- Refresh the modules of one package (`me`, `none` for the root) into `dbPath` and print a
     one-line summary naming the package. -/
 private def refreshPackage (dbPath : String) (packages : Array System.FilePath)
-    (me : Option System.FilePath) : IO Unit := do
+    (me : Option System.FilePath) (full : Bool := false) : IO Unit := do
   let t0 ← IO.monoMsNow
-  let (reExtracted, dropped, orphaned) ← refresh dbPath packages me
+  let (reExtracted, dropped, orphaned) ← refresh dbPath packages me full
   let elapsed := (← IO.monoMsNow) - t0
   let sql := "select source from module;"
   let .arr rows ← Db.query dbPath sql | throw <| IO.userError s!"{dbPath}: `{sql}` did not return an array"
@@ -358,34 +358,53 @@ private def lakeUpToDate (dir : System.FilePath) (modules : Array String) : IO B
   unless out.exitCode == 0 do IO.eprint out.stderr; IO.eprint out.stdout
   return out.exitCode == 0
 
-/-- Bring the repository's one database up to date with the build of EVERY package, whichever one
-    this process runs in: a query reads every package's rows, so refreshing only the current one let
-    the nested package's rows go hours stale behind builds that never ran `index`.
+private def unbuiltMessage (dir : System.FilePath) (label : String) (scanned : Array Module)
+    (built : System.FilePath → String → String → IO Bool) : IO (Option String) := do
+  let mut old ← scanned.filterM fun m => return !(← built dir m.name m.source)
+  -- A trace the cache restored holds no source hash to compare, so the modules the trace check
+  -- fails are put to lake itself, which owns the truth (`depHash`): all up to date, none is old.
+  if !old.isEmpty && (← lakeUpToDate dir (old.map (·.name))) then old := #[]
+  if old.isEmpty then return none
+  let names := " ".intercalate (old.map (·.name)).toList
+  let artefacts := " ".intercalate (old.map fun m => s!"{dir / Db.buildDir / (m.name.replace "." "/")}.*").toList
+  return some s!"{label}: {old.size} module(s) edited since their last build: {names}\n  \
+    build them with `lake -d {dir} build {names}`\n  \
+    or, for a module no target builds, drop its rows by deleting its artefacts: `rm {artefacts}`"
 
-    Per package, `compare` reads the artefact hashes against the stored ones — no import, so an
-    unchanged repository costs hash-file reads and one `select` per package — and only a package
-    with a changed module is refreshed: in-process when it is this process's package, otherwise by
-    an `index-package` child under its own `lake env`, the same per-module path `index` takes.
+private def reportUnbuilt (unbuilt : Array String) (strict : Bool) (log : String → IO Unit) : IO Unit := do
+  unless unbuilt.isEmpty do
+    let report := "\n".intercalate unbuilt.toList ++ "\nthe index holds these modules' rows from their \
+      last build"
+    if strict then throw <| IO.userError s!"{report}, so it answers for none of them until they are built"
+    log s!"{report}; each file this command touches is checked against its build, and an edited one is \
+      elaborated rather than read from the index"
 
-    `built dir module source` says whether the module's artefacts were made from the source as it is
-    now.  A source edited since its last build has an unchanged artefact, so no hash comparison sees
-    it, and its rows describe text that is gone: every such module is named, with the build command,
-    and with `strict` the refresh then THROWS, so no query answers from those rows.  Without it the
-    names go to `log` and the caller proceeds: the edit commands check every file they touch against
-    its build themselves, and the workflow "edit a declaration, then let the tool fix its uses" runs
-    before any build.  `log` gets each package's refresh line too.
-    Returns (modules re-extracted, modules dropped). -/
-public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
-    (built : System.FilePath → String → String → IO Bool) (log : String → IO Unit) : IO (Nat × Nat) := do
-  let dbPath := repo.db
-  let packages ← nestedPackages repo.root
-  warnStaleIndexes repo packages
-  _ ← Db.ensureSchema dbPath
-  let self := (← IO.appPath).toString
-  let mut unbuilt : Array String := #[]
-  let mut reExtracted := 0
-  let mut dropped := 0
-  for me in (#[none] ++ packages.map some : Array (Option System.FilePath)) do
+private def refreshOne (dbPath : String) (repo : Db.Repo) (self : String) (lakeArgs : Array String)
+    (packages : Array System.FilePath) (me : Option System.FilePath) (log : String → IO Unit)
+    (full : Bool := false) : IO Unit := do
+  let dir := dirOf repo me
+  let label := (me.map toString).getD "."
+  if me == repo.pkg then
+    let (n, d, _) ← refresh dbPath packages me full
+    log s!"{label}: index refreshed: {n} module(s) re-extracted, {d} dropped"
+  else
+    let args := lakeArgs ++ #["env", self, "index-package"] ++
+      (if full then #["--full"] else #[]) ++ #[dbPath, label] ++ packages.map toString
+    let out ← IO.Process.output { cmd := "lake", args, cwd := some dir }
+    unless out.stdout.isEmpty do log out.stdout.trimAsciiEnd.toString
+    unless out.stderr.isEmpty do IO.eprint out.stderr
+    if out.exitCode != 0 then
+      throw <| IO.userError s!"{label}: `lake {" ".intercalate (lakeArgs ++ #["env"]).toList} \
+        lean-refactor index-package` exited {out.exitCode}; its stderr is above.  A dependency path \
+        its lakefile reads from a configuration option is passed as `lean-refactor index -K key=value`"
+
+private def scanDirty (dbPath : String) (repo : Db.Repo) (packages : Array System.FilePath)
+    (allPkgs : Array (Option System.FilePath))
+    (built : System.FilePath → String → String → IO Bool) :
+    IO (Array (Option System.FilePath × Nat × Nat) × Array String) := do
+  let mut dirty := #[]
+  let mut unbuilt := #[]
+  for me in allPkgs do
     let dir := dirOf repo me
     let label := (me.map toString).getD "."
     unless ← (dir / Db.buildDir).isDir do
@@ -395,40 +414,85 @@ public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
           {stored.size} indexed module(s) can be checked; build it with `lake -d {dir} build`"
       continue
     let (scanned, stale, removed, _) ← compare dbPath dir packages me
-    let mut old ← scanned.filterM fun m => return !(← built dir m.name m.source)
-    -- A trace the cache restored holds no source hash to compare, so the modules the trace check
-    -- fails are put to lake itself, which owns the truth (`depHash`): all up to date, none is old.
-    if !old.isEmpty && (← lakeUpToDate dir (old.map (·.name))) then old := #[]
-    unless old.isEmpty do
-      let names := " ".intercalate (old.map (·.name)).toList
-      -- The second fix is for a module no target builds any more: its artefacts are left from a
-      -- build long ago, and deleting them drops its rows instead.
-      let artefacts := " ".intercalate (old.map fun m => s!"{dir / Db.buildDir / (m.name.replace "." "/")}.*").toList
-      unbuilt := unbuilt.push s!"{label}: {old.size} module(s) edited since their last build: {names}\n  \
-        build them with `lake -d {dir} build {names}`\n  \
-        or, for a module no target builds, drop its rows by deleting its artefacts: `rm {artefacts}`"
-    if stale.isEmpty && removed.isEmpty then continue
-    if me == repo.pkg then
-      let (n, d, _) ← refresh dbPath packages me
-      log s!"{label}: index refreshed: {n} module(s) re-extracted, {d} dropped"
+    if let some msg ← unbuiltMessage dir label scanned built then unbuilt := unbuilt.push msg
+    if !stale.isEmpty || !removed.isEmpty then dirty := dirty.push (me, stale.size, removed.size)
+  return (dirty, unbuilt)
+
+/-- Bring the repository's database up to date in place via the Quack server; skips locking when an
+    incremental check finds no changed or missing rows so concurrent readers never block on `index`. -/
+public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
+    (built : System.FilePath → String → String → IO Bool) (log : String → IO Unit)
+    (full : Bool := false) : IO (Nat × Nat) := do
+  let dbPath := repo.db
+  let packages ← nestedPackages repo.root
+  warnStaleIndexes repo packages
+  let allPkgs : Array (Option System.FilePath) := #[none] ++ packages.map some
+  let self := (← IO.appPath).toString
+  if !full && (← Db.schemaCurrent dbPath) then
+    let (dirty, unbuilt) ← scanDirty dbPath repo packages allPkgs built
+    if dirty.isEmpty then
+      reportUnbuilt unbuilt strict log
+      return (0, 0)
+  Db.withIndexLock repo do
+    let current ← Db.schemaCurrent dbPath
+    if !current then
+      _ ← Db.ensureSchema dbPath
+      let mut unbuilt := #[]
+      let mut reExtracted := 0
+      let mut dropped := 0
+      for me in allPkgs do
+        let dir := dirOf repo me
+        let label := (me.map toString).getD "."
+        unless ← (dir / Db.buildDir).isDir do continue
+        let (scanned, stale, removed, _) ← compare dbPath dir packages me
+        if let some msg ← unbuiltMessage dir label scanned built then unbuilt := unbuilt.push msg
+        if stale.isEmpty && removed.isEmpty then continue
+        refreshOne dbPath repo self lakeArgs packages me log (full := false)
+        reExtracted := reExtracted + stale.size
+        dropped := dropped + removed.size
+      reportUnbuilt unbuilt strict log
+      return (reExtracted, dropped)
+    else if full then
+      _ ← Db.ensureSchema dbPath
+      let mut unbuilt := #[]
+      let mut reExtracted := 0
+      let mut dropped := 0
+      let mut reExtractedNames : Std.HashSet String := {}
+      for me in allPkgs do
+        let dir := dirOf repo me
+        let label := (me.map toString).getD "."
+        unless ← (dir / Db.buildDir).isDir do continue
+        let (scanned, _, removed, _) ← compare dbPath dir packages me
+        if let some msg ← unbuiltMessage dir label scanned built then unbuilt := unbuilt.push msg
+        for m in scanned do reExtractedNames := reExtractedNames.insert m.name
+        if scanned.isEmpty && removed.isEmpty then continue
+        refreshOne dbPath repo self lakeArgs packages me log (full := true)
+        reExtracted := reExtracted + scanned.size
+        dropped := dropped + removed.size
+      let allStored ← storedModules dbPath (fun _ => true)
+      let leftovers := allStored.fold (fun acc name _ =>
+        if reExtractedNames.contains name then acc else acc.push name) #[]
+      unless leftovers.isEmpty do
+        Db.exec dbPath ("begin;\n" ++ deletePartitionsSql leftovers ++ "commit;\n")
+        Db.checkpoint dbPath
+        dropped := dropped + leftovers.size
+        log s!"full index: dropped {leftovers.size} module(s) not re-extracted in this run"
+      reportUnbuilt unbuilt strict log
+      return (reExtracted, dropped)
     else
-      let args := lakeArgs ++ #["env", self, "index-package", dbPath, label] ++ packages.map toString
-      let out ← IO.Process.output { cmd := "lake", args, cwd := some dir }
-      unless out.stdout.isEmpty do log out.stdout.trimAsciiEnd.toString
-      unless out.stderr.isEmpty do IO.eprint out.stderr
-      if out.exitCode != 0 then
-        throw <| IO.userError s!"{label}: `lake {" ".intercalate (lakeArgs ++ #["env"]).toList} \
-          lean-refactor index-package` exited {out.exitCode}; its stderr is above.  A dependency path \
-          its lakefile reads from a configuration option is passed as `lean-refactor index -K key=value`"
-    reExtracted := reExtracted + stale.size
-    dropped := dropped + removed.size
-  unless unbuilt.isEmpty do
-    let report := "\n".intercalate unbuilt.toList ++ "\nthe index holds these modules' rows from their \
-      last build"
-    if strict then throw <| IO.userError s!"{report}, so it answers for none of them until they are built"
-    log s!"{report}; each file this command touches is checked against its build, and an edited one is \
-      elaborated rather than read from the index"
-  return (reExtracted, dropped)
+      let (dirty, unbuilt) ← scanDirty dbPath repo packages allPkgs built
+      if dirty.isEmpty then
+        reportUnbuilt unbuilt strict log
+        return (0, 0)
+      _ ← Db.ensureSchema dbPath
+      let mut reExtracted := 0
+      let mut dropped := 0
+      for (me, n, d) in dirty do
+        refreshOne dbPath repo self lakeArgs packages me log (full := false)
+        reExtracted := reExtracted + n
+        dropped := dropped + d
+      reportUnbuilt unbuilt strict log
+      return (reExtracted, dropped)
 
 /-- `lean-refactor index [--full] [-K key=value]…`: `freshen` the repository's one database and print
     one line per refreshed package and a summary.  Returns the process exit code: nonzero when a
@@ -446,30 +510,23 @@ public def run (full : Bool) (lakeArgs : Array String)
       IO.eprintln s!"`index --full` discards the repository's one database, {repo.db}, with every \
         package's rows; run it from the root {repo.root}, not from the nested package `{me}`"
       return 1
-  let dbPath := repo.db
-  Db.withIndexLock (α := UInt32) repo do
-    -- Drop the WAL and SHM too, so a stale write-ahead log cannot be replayed into the fresh file.
-    if full then for f in #[dbPath, dbPath ++ "-wal", dbPath ++ "-shm"] do Db.removeIfPresent f
+  match ← (Db.withIndexLock repo do
     let t0 ← IO.monoMsNow
-    match ← (freshen repo lakeArgs true built IO.println).toBaseIO with
-    | .error e => IO.eprintln (toString e); return 1
-    | .ok (n, d) =>
-      IO.println s!"index up to date: {n} module(s) re-extracted, {d} dropped, in {(← IO.monoMsNow) - t0} ms"
-    -- A full extract stages every module's nodes and then deletes them, which leaves a quarter of a
-    -- gigabyte of freed pages the file never gives back on its own.  Only on `full`: an incremental
-    -- refresh's freelist is exactly what the NEXT refresh's staging writes into.
-    if full then Db.exec dbPath "vacuum;"
-    return 0
+    let (n, d) ← freshen repo lakeArgs true built IO.println full
+    IO.println s!"index up to date: {n} module(s) re-extracted, {d} dropped, in {(← IO.monoMsNow) - t0} ms"
+  ).toBaseIO with
+  | .error e => IO.eprintln (toString e); return 1
+  | .ok () => return 0
 
 /-- `lean-refactor index-package DB PKG PACKAGES…`, the child half of `freshen`: run in the package
     `PKG` (`.` for the root) under its `lake env`, refresh its modules into the root's database `DB`.
     The parent holds the index lock. -/
-public def runPackage (dbPath : String) (me : Option System.FilePath) (packages : Array System.FilePath) :
-    IO UInt32 := do
+public def runPackage (dbPath : String) (me : Option System.FilePath) (packages : Array System.FilePath)
+    (full : Bool := false) : IO UInt32 := do
   unless ← System.FilePath.isDir Db.buildDir do
     IO.eprintln s!"{(me.map toString).getD "."}/{Db.buildDir} does not exist; run `lake build` there first"
     return 1
-  refreshPackage dbPath packages me
+  refreshPackage dbPath packages me full
   return 0
 
 end LeanRefactor.Index

@@ -13,13 +13,26 @@
 set -e
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+started=0
+cleanup() {
+  rc=$?
+  stop_rc=0
+  if [ "$started" = 1 ]; then
+    (cd "$work" && "$root/scripts/lean-refactor" serve --stop >/dev/null) || stop_rc=$?
+  fi
+  rm -rf "$work"
+  if [ "$rc" -eq 0 ] && [ "$stop_rc" -ne 0 ]; then
+    exit "$stop_rc"
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
 cp -r "$root/scripts/fixtures/idxattr"/. "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix
+started=1
 "$root/scripts/lean-refactor" index --full >/dev/null
-db=.lake/build/refactor-index.db
-q() { sqlite3 -readonly "$db" "$1"; }
+q() { "$root/scripts/idx-sql" --list "$1"; }
 
 fail=0
 check() {
@@ -29,10 +42,10 @@ range() { q "select l1 || ',' || c1 || ',' || l2 from decl_range where name = '$
 check "csimp theorem range"     "$(range Fix.slow_eq_fast)"  "6,0,9"
 check "implemented_by range"    "$(range Fix.spec)"          "13,0,14"
 check "class structure"     "$(range Fix.S)"             "20,0,23"
-check "private theorem range"   "$(q "select l1 || ',' || l2 from decl_range where name like '%Fix.priv'")" "18,18"
+check "private theorem range"   "$(q "select l1 || ',' || l2 from decl_range where name ilike '%Fix.priv'")" "18,18"
 check "csimp use" "$(q "select user from use_attr where name = 'Fix.slow_eq_fast' and attr = 'csimp'")" "Fix.slow"
 check "implemented_by use" "$(q "select user from use_attr where name = 'Fix.specImpl' and attr = 'implemented_by'")" "Fix.spec"
-check "simp-set lemma in private proof" "$(q "select count(*) from use_site where name = 'Fix.helper' and is_definition = 0 and parent like '%Fix.priv'")" "1"
+check "simp-set lemma in private proof" "$(q "select count(*) from use_site where name = 'Fix.helper' and is_definition = 0 and parent ilike '%Fix.priv'")" "1"
 
 if [ "$fail" = 0 ]; then
   echo "test-idxattr: PASS"

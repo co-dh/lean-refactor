@@ -7,16 +7,17 @@ open Lean
 
 namespace LeanRefactor.Db
 
-/-- Field and record separators, matching sqlite3's `--ascii` import mode (0x1F, 0x1E). -/
+/-- Field and record separators for `syntax-rows` child streams (0x1F, 0x1E); `nullCell` marks SQL NULL in CSV staging. -/
 public def fieldSep : String := "\x1f"
 public def recordSep : String := "\x1e"
+public def nullCell : String := "\x1c"
 
 /-- Where `lake` puts the compiled artefacts of the repository being edited, and the index this
     tool derives from them; both relative, because every operation runs in the target's root. -/
 public def buildDir : String := ".lake/build/lib/lean"
 /-- Where lake keeps each module's IR and the `<M>.setup.json` it handed `lean`. -/
 public def irDir : String := ".lake/build/ir"
-public def indexPath : String := ".lake/build/refactor-index.db"
+public def indexPath : String := ".lake/build/refactor-index.duckdb"
 
 /-- Where the current lake package sits in its repository.  `root` is the repository root (absolute),
     `pkg` this package relative to it (`none` at the root).  The repository has ONE index, at
@@ -37,9 +38,40 @@ private partial def outermostPackage (dir best : System.FilePath) : IO System.Fi
   | some up => if up == dir then return best else outermostPackage up best
   | none => return best
 
+private def foldComponents (base : System.FilePath) (tail : List String) : System.FilePath :=
+  let rec go (revAcc : List String) : List String → List String
+    | [] => revAcc.reverse
+    | "." :: rest => go revAcc rest
+    | ".." :: rest => go (revAcc.drop 1) rest
+    | c :: rest => go (c :: revAcc) rest
+  let baseComps := base.components
+  let isRoot := baseComps.head? == some "/"
+  let initRev := (if isRoot then baseComps.drop 1 else baseComps).reverse
+  let finalComps := go initRev tail
+  if isRoot then System.mkFilePath ("/" :: finalComps) else System.mkFilePath finalComps
+
+private partial def resolveCanonical (abs : System.FilePath) (tail : List String) : IO System.FilePath := do
+  try
+    let real ← IO.FS.realPath abs
+    return foldComponents real tail
+  catch
+    | .noFileOrDirectory .. =>
+      match abs.parent, abs.fileName with
+      | some up, some name =>
+        if up == abs then return foldComponents abs tail
+        else resolveCanonical up (name :: tail)
+      | _, _ => return foldComponents abs tail
+    | e => throw e
+
+/-- Canonicalise `path` into an absolute path with symlinks in existing prefixes and `.`/`..` resolved. -/
+public def canonicalDbPath (dbPath : String) : IO String := do
+  let p := System.FilePath.mk dbPath
+  let abs ← if p.isAbsolute then pure p else pure ((← IO.currentDir) / p)
+  return (← resolveCanonical abs []).toString
+
 /-- The `Repo` of the current directory, a lake package root. -/
 public def locate : IO Repo := do
-  let cwd ← IO.currentDir
+  let cwd ← IO.FS.realPath (← IO.currentDir)
   let root ← outermostPackage cwd cwd
   let rel := cwd.components.drop root.components.length
   return { root, pkg := if rel.isEmpty then none else some (System.mkFilePath rel) }
@@ -62,14 +94,38 @@ public def Repo.fromHere (r : Repo) (path : String) : String :=
 /-- `Repo.here` of the current directory, for the queries that hand sources to path-facing callers. -/
 public def localizer : IO (String → String) := return (← locate).here
 
-/-- Run `act` holding the exclusive lock beside the repository's database: `index` and every command
-    that refreshes the index write one file, so two writers take turns.  An open handle holds it, so
-    it is released when `act` returns or the process dies. -/
-public def withIndexLock (r : Repo) (act : IO α) : IO α := do
-  IO.FS.createDirAll (r.root / ".lake/build")
-  let h ← IO.FS.Handle.mk (r.root / ".lake/build/refactor-index.lock") .append
+public structure ServerInfo where
+  port  : Nat
+  token : String
+  pid   : UInt32
+
+public def quackPath (dbPath : String) : String := dbPath ++ ".quack"
+
+private initialize heldLocks : IO.Ref (Std.HashSet String) ← IO.mkRef {}
+private initialize serverCache : IO.Ref (Std.HashMap String ServerInfo) ← IO.mkRef {}
+
+private def withLockPath (lockPath : String) (act : IO α) : IO α := do
+  if (← heldLocks.get).contains lockPath then
+    return ← act
+  if let some dir := (System.FilePath.mk lockPath).parent then
+    IO.FS.createDirAll dir
+  let _ ← IO.FS.Handle.mk lockPath .append
+  let h ← IO.FS.Handle.mk lockPath .readWrite
   h.lock
-  try act finally h.unlock
+  heldLocks.modify (·.insert lockPath)
+  try
+    h.rewind
+    h.truncate
+    h.putStr s!"pid {← IO.Process.getPID}\n"
+    h.flush
+    act
+  finally
+    heldLocks.modify (·.erase lockPath)
+    h.unlock
+
+/-- Run `act` holding `<db>.lock` exclusively (re-entrant in-process), recording the holder PID. -/
+public def withIndexLock (r : Repo) (act : IO α) : IO α := do
+  withLockPath ((← canonicalDbPath r.db) ++ ".lock") act
 
 /-- 0x1D between the two record groups a `syntax-rows` child prints — its syntax nodes, then its
     declaration statements.  One stream and one fork: a second run would re-elaborate the file. -/
@@ -93,6 +149,11 @@ public def removeIfPresent (path : String) : IO Unit :=
     | .noFileOrDirectory .. => pure ()
     | e => throw e
 
+/-- Delete the database file and its `.wal` so a stale write-ahead log cannot be replayed into the fresh file. -/
+private def removeDbFiles (dbPath : String) : IO Unit := do
+  removeIfPresent dbPath
+  removeIfPresent (dbPath ++ ".wal")
+
 /-- One row: the cell values joined by `fieldSep`. -/
 public def row (cells : Array String) : String :=
   String.intercalate fieldSep cells.toList
@@ -101,8 +162,7 @@ public def row (cells : Array String) : String :=
 public def escaped (name : String) : String :=
   name.replace "'" "''"
 
-/-- A hash as a cell.  The mask keeps it below 2^63: SQLite integers are signed 64-bit, and an
-    unmasked `UInt64` at or above 2^63 does not survive the import as an integer. -/
+/-- A hash as a cell, masked below 2^63 to fit DuckDB signed 64-bit `bigint` (`Nat` in JSON). -/
 public def cell (h : UInt64) : String :=
   toString (h &&& 0x7fffffffffffffff)
 
@@ -111,26 +171,22 @@ public def cell (h : UInt64) : String :=
     `ensureSchema` reacts by deleting the database, and that is the point: a refresh re-extracts only
     the modules whose artefacts changed, so after a keying change the untouched modules would keep
     rows computed by the old algorithm and a grouping query would silently mix two generations. -/
-public def schemaVersion : String := "13"
+public def schemaVersion : String := "14"
 
 /-- The complete DDL (given below verbatim). -/
 public def schemaSql : String :=
 "create table meta (key text primary key, value text);
 
--- `id` is what `syntax_node` stores instead of the name: four million rows carried 70 MB of repeated
--- module names, and the name is 18 characters against an integer's two.  Assigned by the refresh
--- from `max(id) + 1`, never `rowid` — `vacuum` renumbers rowids and would silently repoint every
--- syntax node of every module the refresh did not touch.
+-- `id` is what `syntax_node` stores instead of the name, assigned by refresh from `max(id) + 1`.
 create table module (
-  id         integer,
+  id         integer unique,
   name       text primary key,
   source     text,
   ilean_hash text,
   olean_hash text
 );
 
--- The 434 distinct node kinds, interned for the same reason: 42 MB of repeated `Lean.Parser.…`.
--- Kept as a table rather than folded into a hash, so `select kind, count(*)` still reads.
+-- Distinct node kinds, interned so `select kind, count(*)` still reads without repeating strings.
 create table syntax_kind (id integer primary key, name text unique);
 
 create table decl_range (
@@ -140,20 +196,15 @@ create table decl_range (
   primary key (name, module)
 );
 
--- `stmt` is the signature as the source spells it, so \"what does this say\" is one query.  The
--- no-token-text rule below is `syntax_node`'s 4.15 M rows; 12 k signatures cost 2 MB against 322.
--- `stmt_key` and `skel` are the two duplicate keys `OleanRows` computes; see the note there for
--- what each one sees.  Masked below 2^63 like every other hash cell, so sqlite stores an integer.
--- `skel_size` is the skeleton's distinct-node count: below a floor, a shared skeleton is an accident
--- rather than a copy, and the report filters on it.
--- `conc_head` is the constant heading the statement's conclusion under its `∀`s, '' for none.
+-- `stmt` is the signature as the source spells it. `stmt_key` and `skel` are 63-bit hashes (bigint).
+-- `skel_size` is the skeleton's distinct-node count; `conc_head` is the conclusion head constant.
 create table decl_info (
   name text, user_name text, module text,
   kind text,
   internal int,
   stmt text,
-  stmt_key int,
-  skel int,
+  stmt_key bigint,
+  skel bigint,
   skel_size int,
   conc_head text,
   primary key (name, module)
@@ -168,118 +219,470 @@ create table use_site (
   is_definition int
 );
 
--- `src` names `dst`, and in which face: `in_type` is the declaration's statement — a public one
--- publishes it, and the code generator has to reduce it identically downstream — while `in_value`
--- is the body, which an unexposed declaration keeps to itself.  One row per pair; a constant named
--- in both carries both flags.
+-- `src` names `dst` in `in_type` (statement) and/or `in_value` (body).
 create table dep (src text, dst text, module text, in_type int, in_value int);
 
--- `src` imports `dst` DIRECTLY, from the header the module was compiled with.  Read separately from
--- `dep` because they answer different questions: `dep` is what a module used, this is what it can
--- see, and collapsing a duplicate needs the second — the survivor has to be reachable from every
--- other member, which is a fact about imports and not about use.
+-- `src` imports `dst` DIRECTLY, from the header the module was compiled with.
 create table import_edge (src text, dst text, primary key (src, dst));
 
--- The command-level syntax tree of every indexed module, flattened in preorder.  `id` is the
--- node's index in that order, `parent` the id of the enclosing node (-1 for a root command), so a
--- subtree is a contiguous id range and the innermost node covering byte P is one indexed query.
--- `b0`/`b1` are the node's byte range in its source file; there is no `atom` column — a token's
--- text is `source[b0:b1]`.  `hash` keys the subtree for the duplicate report and `nodes` counts it.
--- Validity is exactly the module's olean validity: the tree is a byproduct of the elaboration that
--- produced the olean, so the same `(ilean_hash, olean_hash)` key and the same delete-and-reinsert
--- path keep it in step with the rest of the index.
---
--- WITHOUT ROWID, keyed by `(module, id)`: the table is then clustered by module, which is how every
--- reader reads it, and the separate module index that cost 119 MB over 4.15 M rows disappears.
--- `hash` gets NO index, deliberately.  A secondary index on a WITHOUT ROWID table repeats the whole
--- primary key in every entry, so indexing `hash` measured 158 MB — more than the index it replaced —
--- while the only query that groups on it also filters on `nodes`, which no index covers, so it scans
--- the table either way.  Measured with the index and without: 0.6 s both times, 192 MB apart.
+-- Flattened preorder syntax tree per module; columnar storage clusters by module insertion order
+-- without a primary-key ART index over millions of rows.
 create table syntax_node (
-  module int, id int, parent int, kind int, b0 int, b1 int, hash int, nodes int,
-  primary key (module, id)
-) without rowid;
-
--- Where a `syntax-rows` child's output lands, module and kind still spelled out, before the refresh
--- interns both into `syntax_node`.  Staging rather than a wider child protocol: the child prints one
--- module in one process and knows nothing about the ids the database has handed out.
-create table syntax_node_in (
-  module text, id int, parent int, kind text, b0 int, b1 int, hash int, nodes int
+  module int, id int, parent int, kind int, b0 int, b1 int, hash bigint, nodes int
 );
 
--- Where the same child's statements land, keyed by the start of the declaration's name token, until
--- the refresh joins them through `decl_range` onto the mangled name `decl_info` goes by.
--- `l1 c1 l2 c2` is the whole declaration's range from the syntax tree, from its first modifier (docstring,
--- attributes) to its last token; it replaces `decl_range`'s `.ilean` range, which starts at the keyword for
--- some forms.  `stmt` is '' for a declaration with no signature.
+-- Staging tables for `syntax-rows` children before `index` interns names/kinds and joins ranges.
+create table syntax_node_in (
+  module text, id int, parent int, kind text, b0 int, b1 int, hash bigint, nodes int
+);
+
 create table decl_stmt_in (module text, sl1 int, sc1 int, l1 int, c1 int, l2 int, c2 int, stmt text);
 
--- `name` is used by `user` through an attribute registration (`@[csimp]` theorem used by the constant it
--- replaces, `@[implemented_by name]` on `user`): a use no term holds and no `.ilean` row records, so it has
--- no position and cannot sit in `use_site`, whose rows `rename` edits.  `attr` says which.
+-- Attribute registrations (`@[csimp]`, `@[implemented_by]`) with no source position in `use_site`.
 create table use_attr (module text, name text, user text, attr text);
-create index i_use_attr_name on use_attr(name);
 
--- Every constant `module`'s elaboration names in its info trees, and the module `dst` declaring it.
--- A superset of what `dep` keeps: `#eval`, `#check`, `#guard` and a dropped `simp` lemma name a
--- constant no declaration's term holds, and the file still fails to elaborate without its module.
 create table src_ref (module text, name text, dst text);
 
--- A namespace `ns` that `open` (or `open … in`) put in force in `module`, once per module `dst` that
--- declares it — a constant under `ns` or the namespace's registration.  Any one of them suffices.
 create table open_ns (module text, ns text, dst text);
 
-create index i_use_name   on use_site(name);
-create index i_use_module on use_site(use_module);
-create index i_dep_dst    on dep(dst);
-create index i_dep_src    on dep(src);
--- `module_need` asks, per reference, whether a declaration of the same module already keeps it.
-create index i_dep_module_dst on dep(module, dst);
-create index i_src_ref_module on src_ref(module);
-create index i_open_ns_module on open_ns(module, ns);
-create unique index i_module_id on module(id);
--- The statement join's key: a `syntax-rows` child reports positions, and this is what turns one
--- into the name `decl_info` is keyed by.
-create index i_decl_range_pos on decl_range(module, sl1, sc1);
--- The two duplicate reports group on these; unlike `syntax_node.hash` no other column filters
--- alongside them, so an index is what turns each report into a lookup rather than a scan.
-create index i_decl_stmt_key on decl_info(stmt_key);
-create index i_decl_skel on decl_info(skel);
--- A search for what can PROVE a statement asks by the head of its conclusion; without this that is a
--- scan of every declaration whose statement merely uses the head.
-create index i_decl_conc_head on decl_info(conc_head);
+-- Point lookups by constant name (`uses`, `rename`, `inspect`, `silentDependents`).
+create index i_use_name on use_site(name);
+create index i_dep_dst  on dep(dst);
 "
 
-/-- Spawn `sqlite3` with `extraArgs`, feeding it `sql` from the temp file `tmp` via `.read`.
-    `tmp` is chosen by the caller so concurrent runs never share a temp file. -/
-private def runSqlite (dbPath : String) (tmp : String) (extraArgs : Array String) (sql : String) : IO String := do
-  IO.FS.writeFile tmp sql
-  let out ← IO.Process.output { cmd := "sqlite3", args := extraArgs ++ #["-batch", dbPath, ".read " ++ tmp] }
-  try IO.FS.removeFile tmp catch _ => pure ()
+private def duckdbBin : IO String :=
+  return (← IO.getEnv "LEAN_REFACTOR_DUCKDB").getD "duckdb"
+
+private def hasSubstr (s sub : String) : Bool :=
+  (s.splitOn sub).length > 1
+
+private inductive DuckErrKind | transient | connOrAuth | openDb | metaUnreadable
+  deriving BEq
+
+private structure DuckError where
+  exceptionType    : String
+  exceptionMessage : String
+  errorSubtype     : Option String := none
+
+private def parseDuckError (stderr : String) : Option DuckError :=
+  (stderr.splitOn "\n").findSome? fun line =>
+    let s := line.trimAscii.toString
+    if !s.startsWith "{" then none
+    else match Json.parse s with
+      | .ok j =>
+        match j.getObjValAs? String "exception_type", j.getObjValAs? String "exception_message" with
+        | .ok t, .ok m =>
+          some { exceptionType := t, exceptionMessage := m,
+                 errorSubtype := (j.getObjValAs? String "error_subtype").toOption }
+        | _, _ => none
+      | .error _ => none
+
+private def formatDuckStderr (stderr : String) : String :=
+  match parseDuckError stderr with
+  | some e =>
+    let sub := e.errorSubtype.map (s!" [{·}]") |>.getD ""
+    s!"{e.exceptionType} Error{sub}: {e.exceptionMessage}"
+  | none =>
+    let lines := (stderr.splitOn "\n").filter fun l =>
+      !l.trimAscii.toString.startsWith "duckdb agent mode on (-agent)"
+    (String.intercalate "\n" lines).trimAscii.toString
+
+/-- `exception_message` substrings matched only where `exception_type`/`error_subtype` alone cannot
+    distinguish the cause (observed on DuckDB v2.0.1 (Cyanoptera) 8d78114e90). -/
+private def duckMsgPatterns : List (DuckErrKind × String) := [
+  (.transient,  "Resource temporarily unavailable"),
+  (.transient,  "Server returned nothing"),
+  (.connOrAuth, "Could not connect to server"),
+  (.connOrAuth, "Connection refused"),
+  (.connOrAuth, "Authentication failed"),
+  (.connOrAuth, "Invalid token"),
+  (.connOrAuth, "Unauthorized"),
+  (.openDb,     "not a valid DuckDB database file"),
+  (.openDb,     "Could not read enough bytes from file"),
+  (.openDb,     "Trying to read a database file with storage version number"),
+  (.openDb,     "Invalid storage version"),
+  (.openDb,     "sqlite_scanner")
+]
+
+private def msgMatches (kind : DuckErrKind) (msg : String) : Bool :=
+  duckMsgPatterns.any fun (k, sub) => k == kind && hasSubstr msg sub
+
+private def classifyDuckError (kind : DuckErrKind) (e : DuckError) : Bool :=
+  match kind with
+  | .openDb =>
+    e.exceptionType == "Data Corruption" ||
+    ((e.exceptionType == "IO" || e.exceptionType == "Serialization" || e.exceptionType == "Invalid") &&
+      msgMatches .openDb e.exceptionMessage)
+  | .metaUnreadable =>
+    e.exceptionType == "Data Corruption" ||
+    e.exceptionType == "Binder" ||
+    e.exceptionType == "Catalog" ||
+    e.exceptionType == "Conversion" ||
+    (e.exceptionType == "IO" && msgMatches .openDb e.exceptionMessage)
+  | .connOrAuth =>
+    (e.exceptionType == "IO" || e.exceptionType == "Invalid Input" || e.exceptionType == "HTTP") &&
+      msgMatches .connOrAuth e.exceptionMessage
+  | .transient =>
+    (e.exceptionType == "TransactionContext" || e.exceptionType == "Invalid" ||
+     e.exceptionType == "IO" || e.exceptionType == "HTTP") &&
+      msgMatches .transient e.exceptionMessage
+
+private def oneLine (s : String) : String :=
+  String.intercalate " " ((s.splitOn "\n").map (·.trimAscii.toString) |>.filter (!·.isEmpty))
+
+/-- Atomically write `content` to `path` with mode 0600 so tokens stay private to the owner. -/
+private def writeSecretFile (path content : String) : IO Unit := do
+  let tmp := s!"{path}.{← IO.Process.getPID}.tmp"
+  IO.FS.writeFile tmp ""
+  try
+    IO.setAccessRights tmp { user := { read := true, write := true } }
+    IO.FS.writeFile tmp content
+    IO.FS.rename tmp path
+  catch e =>
+    removeIfPresent tmp
+    throw e
+
+private def randomToken : IO String := do
+  let h ← IO.FS.Handle.mk "/dev/urandom" .read
+  let bytes ← h.read 24
+  let nibble (n : Nat) : Char := Char.ofNat (if n < 10 then 48 + n else 87 + n)
+  let mut out := ""
+  for b in bytes do
+    let v := b.toNat
+    out := out.push (nibble (v / 16)) |>.push (nibble (v % 16))
+  return out
+
+private def isPidAlive (pid : UInt32) : IO Bool := do
+  let stat ← try IO.FS.readFile s!"/proc/{pid}/stat"
+    catch | .noFileOrDirectory .. => return false | e => throw e
+  -- State char immediately follows the last `)` in `/proc/<pid>/stat`; reject zombies (`Z`/`X`).
+  let some tail := (stat.splitOn ")").getLast? | return false
+  let state := tail.trimAsciiStart
+  return !state.isEmpty && !state.startsWith "Z" && !state.startsWith "X"
+
+private def splitNulArgs (bytes : ByteArray) : List String :=
+  let rec go (i start : Nat) (acc : List String) : List String :=
+    if h : i < bytes.size then
+      if bytes[i] == 0 then
+        let acc := match String.fromUTF8? (bytes.extract start i) with
+          | some s => if s.isEmpty then acc else s :: acc
+          | none => acc
+        go (i + 1) (i + 1) acc
+      else
+        go (i + 1) start acc
+    else
+      let acc := if start < bytes.size then
+        match String.fromUTF8? (bytes.extract start bytes.size) with
+        | some s => if s.isEmpty then acc else s :: acc
+        | none => acc
+      else acc
+      acc.reverse
+  go 0 0 []
+
+private def pidMatchesDb (pid : UInt32) (canonDb : String) : IO Bool := do
+  let bytes ← try IO.FS.readBinFile s!"/proc/{pid}/cmdline"
+    catch | .noFileOrDirectory .. => return false | e => throw e
+  let procCwd? ← try some <$> IO.FS.realPath s!"/proc/{pid}/cwd"
+    catch | .noFileOrDirectory .. | .permissionDenied .. => pure none | e => throw e
+  for arg in splitNulArgs bytes do
+    if arg.startsWith "-" then continue
+    if arg == canonDb then return true
+    let p := System.FilePath.mk arg
+    let abs? := if p.isAbsolute then some p else procCwd?.map (· / p)
+    if let some abs := abs? then
+      if (← resolveCanonical abs []).toString == canonDb then
+        return true
+  return false
+
+private def sendSignal (sig : String) (pid : UInt32) : IO Unit := do
+  let out ← IO.Process.output { cmd := "kill", args := #[sig, toString pid] }
   if out.exitCode != 0 then
-    throw <| IO.userError s!"sqlite3 failed on {dbPath}: {out.stderr}"
-  else
-    return out.stdout
+    -- ESRCH means the process already exited; any other failure (e.g. EPERM) propagates.
+    if hasSubstr out.stderr "No such process" || !(← isPidAlive pid) then
+      return
+    throw <| IO.userError s!"kill {sig} {pid} failed (exit {out.exitCode}): {out.stderr}"
 
-/-- Run `sql` against the database, creating the file if needed.
-    Throws `IO.userError` carrying sqlite3's stderr when sqlite3 exits non-zero. -/
-public def exec (dbPath : String) (sql : String) : IO Unit := do
-  _ ← runSqlite dbPath (dbPath ++ ".sql.tmp") #[] sql
-  pure ()
+private def killPid (pid : UInt32) : IO Unit := do
+  sendSignal "-TERM" pid
+  for _ in [0:30] do
+    unless ← isPidAlive pid do return
+    IO.sleep 100
+  sendSignal "-KILL" pid
+  for _ in [0:10] do
+    unless ← isPidAlive pid do return
+    IO.sleep 100
+  if ← isPidAlive pid then
+    throw <| IO.userError s!"server pid {pid} still alive after SIGKILL"
 
-/-- Run `sql` and return the rows sqlite3 prints in `-json` mode.
-    Zero rows: sqlite3 prints nothing, and this must return `Json.arr #[]`, not an error. -/
-public def query (dbPath : String) (sql : String) : IO Json := do
-  let stdout ← runSqlite dbPath (dbPath ++ ".sql.tmp") #["-json"] sql
-  if stdout.isEmpty then
-    return Json.arr #[]
-  else
+private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
+  let path := quackPath dbPath
+  let raw ← try IO.FS.readFile path
+    catch | .noFileOrDirectory .. => return none | e => throw e
+  let trimmed := raw.trimAscii.toString
+  let parts := (trimmed.splitOn " ").filter (!·.isEmpty)
+  match parts with
+  | [pStr, tok, pidStr] =>
+    match pStr.toNat?, pidStr.toNat? with
+    | some port, some pid => return some { port, token := tok, pid := UInt32.ofNat pid }
+    | _, _ => throw <| IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
+  | _ => throw <| IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
+
+private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String)
+    (timeoutSecs? : Option Nat := none) : IO (UInt32 × String × String × String) := do
+  let bin ← duckdbBin
+  let tmp := s!"{dbPath}.{← IO.Process.getPID}.qq.sql.tmp"
+  -- `-no-agent` + `SET errors_as_json = true`: `-agent` double-executes Quack RPCs in DuckDB v2.0.1.
+  let qsql := s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nFROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');\n"
+  writeSecretFile tmp qsql
+  try
+    let duckArgs := #["-no-agent", "-json", "-f", tmp]
+    let (cmd, args) := match timeoutSecs? with
+      | some secs => ("timeout", #[toString secs, bin] ++ duckArgs)
+      | none => (bin, duckArgs)
+    let out ← IO.Process.output { cmd, args }
+    return (out.exitCode, out.stdout, out.stderr, s!"{cmd} {" ".intercalate args.toList}")
+  finally
+    removeIfPresent tmp
+
+private def pingServer (dbPath : String) (info : ServerInfo) (timeoutSecs : Nat := 2) : IO Bool := do
+  let (rc, _, err, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok" (some timeoutSecs)
+  if rc == 0 then return true
+  if (parseDuckError err).any (classifyDuckError .transient) then
+    IO.sleep 50
+    let (rc2, _, _, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok" (some timeoutSecs)
+    return rc2 == 0
+  return false
+
+private def parseListenPort (text : String) : Option Nat :=
+  match ((text.trimAscii.toString.splitOn "\n").headD "").splitOn "quack:localhost:" with
+  | ["", pStr] => pStr.toNat?
+  | _ => none
+
+private def readIfPresent (path : String) : IO String :=
+  try IO.FS.readFile path
+  catch | .noFileOrDirectory .. => pure "" | e => throw e
+
+private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) := do
+  if let some dir := (System.FilePath.mk dbPath).parent then
+    IO.FS.createDirAll dir
+  let bin ← duckdbBin
+  let token ← randomToken
+  let myPid ← IO.Process.getPID
+  let initSql := s!"{dbPath}.{myPid}.init.sql"
+  let uriFile := s!"{dbPath}.{myPid}.uri"
+  let fifo := s!"{dbPath}.{myPid}.fifo"
+  let errLog := dbPath ++ ".quack.err"
+  removeIfPresent fifo
+  removeIfPresent uriFile
+  removeIfPresent errLog
+  writeSecretFile initSql
+    s!"LOAD httpfs;\nLOAD quack;\nCOPY (SELECT listen_uri FROM quack_serve('quack:localhost:0', token = '{escaped token}')) TO '{escaped uriFile}' (HEADER false);\n"
+  let mkOut ← IO.Process.output { cmd := "mkfifo", args := #["-m", "600", fifo] }
+  unless mkOut.exitCode == 0 do
+    removeIfPresent initSql
+    throw <| IO.userError s!"mkfifo -m 600 {fifo} failed (exit {mkOut.exitCode}): {mkOut.stderr}"
+  -- Close inherited lock/cap fds > 2 in bash (`sh`/dash errors on multi-digit fds) before `exec duckdb`.
+  let spawnScript :=
+    "setsid bash -c '\n\
+     for f in /proc/$$/fd/*; do\n\
+       fd=${f##*/}\n\
+       if [ \"$fd\" -gt 2 ] 2>/dev/null; then eval \"exec ${fd}>&-\" 2>/dev/null || true; fi\n\
+     done\n\
+     exec \"$1\" -agent -json -init \"$2\" \"$3\" <>\"$4\" >/dev/null 2>\"$5\"\n\
+     ' _ \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" >/dev/null 2>&1 </dev/null &\n\
+     echo $!"
+  let srvPid ← try
+    let spOut ← IO.Process.output { cmd := "bash", args := #["-c", spawnScript, "_", bin, initSql, dbPath, fifo, errLog] }
+    unless spOut.exitCode == 0 do
+      throw <| IO.userError s!"spawning {bin} -agent -json {dbPath} failed (exit {spOut.exitCode}): {spOut.stderr}"
+    let some p := spOut.stdout.trimAscii.toString.toNat?
+      | throw <| IO.userError s!"spawning {bin} -agent -json {dbPath} returned invalid PID: {spOut.stdout}"
+    pure (UInt32.ofNat p)
+  catch e =>
+    removeIfPresent fifo
+    removeIfPresent initSql
+    removeIfPresent uriFile
+    throw e
+  try
+    let mut port? : Option Nat := none
+    for _ in [0:100] do
+      if port?.isNone then
+        let uriText ← readIfPresent uriFile
+        if !uriText.trimAscii.isEmpty then
+          port? := parseListenPort uriText
+      if let some port := port? then
+        let info : ServerInfo := { port, token, pid := srvPid }
+        if ← pingServer dbPath info then
+          writeSecretFile (quackPath dbPath) s!"{info.port} {info.token} {info.pid}\n"
+          serverCache.modify (·.insert dbPath info)
+          return .ok info
+      unless ← isPidAlive srvPid do
+        let errText ← readIfPresent errLog
+        return .error errText
+      IO.sleep 50
+    killPid srvPid
+    let errText ← readIfPresent errLog
+    throw <| IO.userError s!"{bin} -agent -json {dbPath} timed out waiting for Quack server: {formatDuckStderr errText}"
+  finally
+    removeIfPresent fifo
+    removeIfPresent initSql
+    removeIfPresent uriFile
+
+/-- Ensure a detached DuckDB Quack server is running for `dbPath` and return its connection info.
+    Spawns one server per database under `<db>.lock`, saving `port token pid` in `<db>.quack` (0600). -/
+public def ensureServer (dbPath : String) : IO ServerInfo := do
+  let dbPath ← canonicalDbPath dbPath
+  if let some info ← readServerInfo? dbPath then
+    if ← pingServer dbPath info 2 then
+      serverCache.modify (·.insert dbPath info)
+      return info
+  withLockPath (dbPath ++ ".lock") do
+    if let some info ← readServerInfo? dbPath then
+      if ← pingServer dbPath info 2 then
+        serverCache.modify (·.insert dbPath info)
+        return info
+      if ← isPidAlive info.pid then
+        IO.sleep 250
+        if ← pingServer dbPath info 10 then
+          serverCache.modify (·.insert dbPath info)
+          return info
+        if (← isPidAlive info.pid) && (← pidMatchesDb info.pid dbPath) then
+          killPid info.pid
+      removeIfPresent (quackPath dbPath)
+    let bin ← duckdbBin
+    let existed := (← System.FilePath.pathExists dbPath) || (← System.FilePath.pathExists (dbPath ++ ".wal"))
+    match ← startServerOnce dbPath with
+    | .ok info => return info
+    | .error errText =>
+      let derr? := parseDuckError errText
+      if existed && derr?.any (classifyDuckError .openDb) then
+        removeDbFiles dbPath
+        removeIfPresent (quackPath dbPath)
+        removeIfPresent (dbPath ++ ".quack.err")
+        IO.eprintln s!"{dbPath}: unopenable DuckDB file ({oneLine (formatDuckStderr errText)}); deleted {dbPath} and {dbPath}.wal, recreating"
+        match ← startServerOnce dbPath with
+        | .ok info => return info
+        | .error err2 => throw <| IO.userError s!"{bin} -agent -json {dbPath} exited while starting Quack server: {formatDuckStderr err2}"
+      else
+        throw <| IO.userError s!"{bin} -agent -json {dbPath} exited while starting Quack server: {formatDuckStderr errText}"
+
+/-- Retry `CHECKPOINT` briefly with backoff; warn rather than throw so committed data and `stopServer` proceed. -/
+private def checkpointWithInfo (dbPath : String) (info : ServerInfo) : IO Unit := do
+  let delays : Array UInt32 := #[100, 200, 400]
+  let mut lastRc : UInt32 := 0
+  let mut lastErr := ""
+  let mut lastCmd := ""
+  for i in [0:delays.size + 1] do
+    let (rc, _, err, cmd) ← runQuackQueryRaw dbPath info "CHECKPOINT"
+    if rc == 0 then return
+    lastRc := rc; lastErr := err; lastCmd := cmd
+    if let some ms := delays[i]? then IO.sleep ms
+  IO.eprintln s!"warning: {lastCmd} (CHECKPOINT) failed (exit {lastRc}): {oneLine (formatDuckStderr lastErr)}; data is committed and a later checkpoint will flush it"
+
+/-- Stop the Quack server for `dbPath` (if running) and remove `<db>.quack`. -/
+public def stopServer (dbPath : String) : IO Unit := do
+  let dbPath ← canonicalDbPath dbPath
+  withLockPath (dbPath ++ ".lock") do
+    serverCache.modify (·.erase dbPath)
+    if let some info ← readServerInfo? dbPath then
+      if ← isPidAlive info.pid then
+        if ← pingServer dbPath info then
+          checkpointWithInfo dbPath info
+          let (rc2, _, err2, cmd2) ← runQuackQueryRaw dbPath info s!"CALL quack_stop('quack:localhost:{info.port}')"
+          unless rc2 == 0 do
+            IO.eprintln s!"warning: {cmd2} (quack_stop) failed (exit {rc2}): {oneLine (formatDuckStderr err2)}"
+        killPid info.pid
+    removeIfPresent (quackPath dbPath)
+    removeIfPresent (dbPath ++ ".quack.err")
+
+private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
+    (retryTransient : Bool) : IO (Except (String × Option DuckError) String) := do
+  let bin ← duckdbBin
+  let pid ← IO.Process.getPID
+  let tmp := s!"{dbPath}.{pid}.sql.tmp"
+  -- `-no-agent` + `SET errors_as_json = true`: `-agent` double-executes Quack-attached DDL/DML in DuckDB v2.0.1.
+  let clientSql := s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
+  writeSecretFile tmp clientSql
+  try
+    let args := #["-no-agent", "-json", "-f", tmp]
+    let cmdStr := s!"{bin} {" ".intercalate args.toList}"
+    let fail (out : IO.Process.Output) (derr? : Option DuckError) :=
+      Except.error (s!"{cmdStr} failed (exit {out.exitCode}): {formatDuckStderr out.stderr}", derr?)
+    let rec go : Nat → IO (Except (String × Option DuckError) String)
+      | 0 => do
+        let out ← IO.Process.output { cmd := bin, args }
+        if out.exitCode == 0 then return .ok out.stdout
+        return fail out (parseDuckError out.stderr)
+      | n + 1 => do
+        let out ← IO.Process.output { cmd := bin, args }
+        if out.exitCode == 0 then return .ok out.stdout
+        let derr? := parseDuckError out.stderr
+        if derr?.any (classifyDuckError .transient) then
+          IO.sleep (UInt32.ofNat (50 * (5 - n) + (pid.toNat % 37)))
+          go n
+        else
+          return fail out derr?
+    go (if retryTransient then 4 else 0)
+  finally
+    removeIfPresent tmp
+
+private def getServerInfo (dbPath : String) : IO ServerInfo := do
+  if let some info := (← serverCache.get).get? dbPath then
+    return info
+  if let some info ← readServerInfo? dbPath then
+    serverCache.modify (·.insert dbPath info)
+    return info
+  ensureServer dbPath
+
+private def runQuackRaw (dbPath : String) (sql : String) (retryTransient : Bool) :
+    IO (Except (String × Option DuckError) String) := do
+  let info ← getServerInfo dbPath
+  match ← runClientRaw dbPath info sql retryTransient with
+  | .ok out => return .ok out
+  | .error (msg, derr?) =>
+    if derr?.any (classifyDuckError .connOrAuth) then
+      serverCache.modify (·.erase dbPath)
+      let fresh ← ensureServer dbPath
+      runClientRaw dbPath fresh sql retryTransient
+    else
+      return .error (msg, derr?)
+
+private def runQuack (dbPath : String) (sql : String) (retryTransient : Bool) : IO String := do
+  match ← runQuackRaw dbPath sql retryTransient with
+  | .ok out => return out
+  | .error (msg, _) => throw <| IO.userError msg
+
+private def queryRaw (dbPath : String) (sql : String) :
+    IO (Except (String × Option DuckError) Json) := do
+  match ← runQuackRaw dbPath sql true with
+  | .error e => return .error e
+  | .ok stdout =>
+    if stdout.trimAscii.isEmpty then
+      return .ok (Json.arr #[])
     match Json.parse stdout with
-    | .ok j => return j
-    | .error e => throw <| IO.userError s!"sqlite3 on {dbPath} returned invalid JSON: {e}"
+    | .ok j => return .ok j
+    | .error e => throw <| IO.userError s!"duckdb on {dbPath} returned invalid JSON: {e}"
 
-/-- The rows a `select` returned, decoded by `row`; a row it rejects is dropped.  sqlite3
-    prints integer columns as JSON numbers, so a row whose fields do not parse is skipped. -/
+/-- Run `CHECKPOINT` on the server owning `dbPath` so WAL pages flush into the database file. -/
+public def checkpoint (dbPath : String) : IO Unit := do
+  let dbPath ← canonicalDbPath dbPath
+  let info ← getServerInfo dbPath
+  checkpointWithInfo dbPath info
+
+/-- Run `sql` against the database via its Quack server.
+    Throws `IO.userError` carrying DuckDB's stderr on non-zero exit. -/
+public def exec (dbPath : String) (sql : String) : IO Unit := do
+  let dbPath ← canonicalDbPath dbPath
+  _ ← runQuack dbPath sql false
+
+/-- Run `sql` via the Quack server and return the rows DuckDB prints in `-json` mode (`Json.arr #[]` on empty). -/
+public def query (dbPath : String) (sql : String) : IO Json := do
+  let dbPath ← canonicalDbPath dbPath
+  match ← queryRaw dbPath sql with
+  | .ok j => return j
+  | .error (msg, _) => throw <| IO.userError msg
+
+/-- The rows a `select` returned, decoded by `row`; a row it rejects is dropped. -/
 public def queryRows {α : Type} (dbPath sql : String) (row : Json → Option α) : IO (Array α) := do
   match ← query dbPath sql with
   | .arr rows => pure (rows.filterMap row)
@@ -361,39 +764,76 @@ union
 select o.module, o.dst, 'open', o.ns from open_ns o where o.module <> o.dst;
 "
 
-/-- True when the database already carries `schemaVersion` in `meta`.
-    Any failure (missing file, missing `meta` table, corrupt db) means not current. -/
-private def schemaCurrent (dbPath : String) : IO Bool := do
-  try
-    let v ← runSqlite dbPath (dbPath ++ ".sql.tmp") #[] "select value from meta where key = 'schema_version';"
-    return v.trimAscii.toString == schemaVersion
-  catch _ => return false
+/-- True when `dbPath` exists, has a `meta` table, and records `schemaVersion`.
+    Returns `false` only when the file or `meta` table is missing; DuckDB errors propagate. -/
+public def schemaCurrent (dbPath : String) : IO Bool := do
+  let dbPath ← canonicalDbPath dbPath
+  if !(← System.FilePath.pathExists dbPath) && (← readServerInfo? dbPath).isNone then
+    return false
+  let hasMetaSql :=
+    "select count(*) as n from information_schema.tables where table_catalog = 'r' and table_schema = 'main' and table_name = 'meta';"
+  let resetIfBroken (msg : String) (derr? : Option DuckError) : IO Bool := do
+    if derr?.any fun d => classifyDuckError .metaUnreadable d || classifyDuckError .openDb d then
+      withLockPath (dbPath ++ ".lock") do
+        stopServer dbPath
+        removeDbFiles dbPath
+      IO.eprintln s!"{dbPath}: unreadable meta/database ({oneLine msg}); deleted {dbPath} and {dbPath}.wal, recreating"
+      return false
+    throw <| IO.userError msg
+  let hasMeta ← match ← queryRaw dbPath hasMetaSql with
+    | .error (msg, derr?) => return ← resetIfBroken msg derr?
+    | .ok j =>
+      let .arr rows := j | throw <| IO.userError s!"{dbPath}: `{hasMetaSql}` did not return an array"
+      match rows[0]? with
+      | none => pure 0
+      | some row => match row.getObjValAs? Nat "n" with
+        | .ok n => pure n
+        | .error e => throw <| IO.userError s!"{dbPath}: `{hasMetaSql}`: column n of {row.compress}: {e}"
+  if hasMeta == 0 then return false
+  match ← queryRaw dbPath "select value from meta where key = 'schema_version';" with
+  | .error (msg, derr?) => resetIfBroken msg derr?
+  | .ok (.arr rows) => return rows[0]?.bind (·.getObjValAs? String "value" |>.toOption) == some schemaVersion
+  | .ok _ => return false
 
 /-- Apply `schemaSql` when the database is new or its `meta.schema_version` differs from `schemaVersion`.
     Returns `true` when the schema was (re)created, `false` when the existing database was already current.
-    Recreating means: delete the database file and start over — this is a derived cache, never a source of truth. -/
+    Recreating means: stop any server, delete the database file, and start over. -/
 public def ensureSchema (dbPath : String) : IO Bool := do
-  let fresh ← if ← schemaCurrent dbPath then pure false else do
-    removeIfPresent dbPath
-    exec dbPath schemaSql
-    exec dbPath "pragma journal_mode = wal;"
-    exec dbPath s!"insert into meta (key, value) values ('schema_version', '{schemaVersion}');"
-    pure true
-  -- Unconditional: the views are code, and a changed definition has to reach an existing database.
-  exec dbPath viewSql
-  return fresh
+  let dbPath ← canonicalDbPath dbPath
+  if ← schemaCurrent dbPath then
+    -- Transactional so concurrent readers never observe views mid-drop/recreate.
+    exec dbPath ("begin;\n" ++ viewSql ++ "\ncommit;")
+    return false
+  else
+    stopServer dbPath
+    removeDbFiles dbPath
+    exec dbPath ("begin;\n" ++ schemaSql ++ s!"\ninsert into meta (key, value) values ('schema_version', '{schemaVersion}');\n" ++ viewSql ++ "\ncommit;")
+    return true
 
-/-- Bulk-load ASCII-separated `records` into `table`, in one transaction.
-    An empty `records` array is a no-op that must not spawn sqlite3.
-    Write the records to a temporary file and use `.import --ascii <file> <table>`. -/
+private def csvCell (s : String) : String :=
+  if s == nullCell then "\\N"
+  else "\"" ++ s.replace "\"" "\"\"" ++ "\""
+
+private def csvRecord (r : String) : String :=
+  String.intercalate fieldSep ((r.splitOn fieldSep).map csvCell)
+
+public def writeCsvTmp (path : String) (records : Array String) : IO Unit :=
+  IO.FS.writeFile path (String.intercalate "\n" (records.map csvRecord).toList ++ "\n")
+
+public def copySql (table csvPath : String) : String :=
+  -- Literal `fieldSep` char: DuckDB single-quoted strings do not expand `\x1f`.
+  s!"copy {table} from '{escaped csvPath}' (format csv, header false, delim '{fieldSep}', quote '\"', escape '\"', nullstr '\\N', allow_quoted_nulls false, auto_detect false);\n"
+
+/-- Bulk-load `fieldSep`-separated `records` into `table` via DuckDB `COPY`.
+    Empty strings stay `''`, so non-text columns must emit `nullCell` (never `""`) for SQL NULL. -/
 public def importRows (dbPath : String) (table : String) (records : Array String) : IO Unit := do
   unless records.isEmpty do
-    let rowsTmp := dbPath ++ "." ++ table ++ ".rows.tmp"
-    IO.FS.writeFile rowsTmp (String.intercalate recordSep records.toList)
+    let dbPath ← canonicalDbPath dbPath
+    let rowsTmp := s!"{dbPath}.{← IO.Process.getPID}.{table}.rows.tmp"
+    writeCsvTmp rowsTmp records
     try
-      _ ← runSqlite dbPath (dbPath ++ "." ++ table ++ ".import.tmp") #[] s!".import --ascii {rowsTmp} {table}"
-      pure ()
+      exec dbPath (copySql table rowsTmp)
     finally
-      try IO.FS.removeFile rowsTmp catch _ => pure ()
+      removeIfPresent rowsTmp
 
 end LeanRefactor.Db

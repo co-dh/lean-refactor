@@ -270,12 +270,12 @@ public def ofModules (modules : Array Name) (buildDir : String := Db.buildDir) :
       -- The empty `stmt` cell: a signature is the SOURCE's, so the syntax pass fills it in by
       -- position afterwards, and `.import` needs the record as wide as the table meanwhile.
       let (skel, skelSize) := match skeletonKey ci with
-        | some (h, n) => (toString (h &&& 0x7fffffffffffffff), toString n)
-        | none => ("", "0")
+        | some (h, n) => (Db.cell h, toString n)
+        | none => (Db.nullCell, "0")
       declInfos := declInfos.push (String.intercalate Db.fieldSep
         [name, toString userName, toString mod, kind,
          if generatedName userName then "1" else "0", "",
-         toString (statementKey consts ci &&& 0x7fffffffffffffff), skel, skelSize,
+         Db.cell (statementKey consts ci), skel, skelSize,
          (concHead ci.type).elim "" toString])
       -- An inductive publishes its constructors' types: `structure LawfulPMC` names `pmcCone` in a
       -- field, and `pmcCone` has to be public for the structure to be.  A constructor gets no row of

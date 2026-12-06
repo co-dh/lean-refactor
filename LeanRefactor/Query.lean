@@ -51,7 +51,7 @@ public def namingModules (dbPath declName : String) : IO (Array String) :=
 /-- Modules with a command inside namespace `ns` or under it, or with `ns` (or one under it) open. -/
 public def scopeModules (dbPath ns : String) : IO (Array String) :=
   Db.queryRows dbPath s!"select distinct module as m from open_ns
-where ns = '{Db.escaped ns}' or substr(ns, 1, {ns.utf8ByteSize + 1}) = '{Db.escaped ns}.'"
+where ns = '{Db.escaped ns}' or starts_with(ns, '{Db.escaped ns}.')"
     (·.getObjValAs? String "m" |>.toOption)
 
 /-- What each declaration whose user-facing name contains `fragment` SAYS: its name, the source path
@@ -66,7 +66,7 @@ public def declStatements (dbPath fragment : String) :
 from decl_info i
 join module m on m.name = i.module
 join decl_range r on r.name = i.name and r.module = i.module
-where i.user_name like '%{Db.escaped fragment}%' and i.internal = 0 and i.stmt != ''
+where i.user_name ilike '%{Db.escaped fragment}%' and i.internal = 0 and i.stmt != ''
 order by m.source, r.sl1" fun row => do
     let n ← (row.getObjValAs? String "n").toOption
     let s ← (row.getObjValAs? String "s").toOption
@@ -211,21 +211,18 @@ interior as (
   ) t join grp g on g.h = t.ph
   where t.roots = 0 and t.kinds = 1 and g.c >= t.n
 )
-select b.nodes as nodes,
+select any_value(b.nodes) as nodes,
        json_group_array(m.source) as ss,
        json_group_array(b.b0) as b0s,
        json_group_array(b.b1) as b1s
 from big b join grp on grp.h = b.h join module m on m.id = b.md
 where b.h not in (select h from interior)
-group by b.h order by b.nodes desc, count(*) desc"
+group by b.h order by any_value(b.nodes) desc, count(*) desc"
   Db.queryRows dbPath sql fun row => do
     let nodes := (row.getObjValAs? Nat "nodes").toOption.getD 0
-    -- Each list is a JSON array, not cells joined by `Db.fieldSep`: sqlite3 3.45's `-json` writes a
-    -- control character as `u001f` with no backslash, so a joined list came back one unsplittable
-    -- string and every group reported no occurrence at all.
-    let list (α) [FromJson α] (col : String) : Option (List α) := do
-      let text ← (row.getObjValAs? String col).toOption
-      (Json.parse text >>= fromJson?).toOption
+    -- DuckDB's `json_group_array` returns a native JSON array under `-json`.
+    let list (α) [FromJson α] (col : String) : Option (List α) :=
+      (row.getObjValAs? (List α) col).toOption
     let sources := (← list String "ss").map here
     let b0s ← list Nat "b0s"
     let b1s ← list Nat "b1s"
@@ -243,7 +240,7 @@ group by b.h order by b.nodes desc, count(*) desc"
 private def publicSetCTE (m onInstanceLine : String) : String :=
   s!"with recursive tainted(n) as (
   select d.src from dep d
-  where d.module = '{m}' and d.dst like '\\_private%' escape '\\'
+  where d.module = '{m}' and d.dst ilike '\\_private%' escape '\\'
   union
   select d.src from dep d join tainted on d.dst = tainted.n
     join decl_info a on a.name = tainted.n and a.module = '{m}' and a.internal = 1
@@ -251,7 +248,7 @@ private def publicSetCTE (m onInstanceLine : String) : String :=
 ),
 named(n) as (
   select i.name from decl_info i
-  where i.module = '{m}' and i.name not like '\\_private%' escape '\\'
+  where i.module = '{m}' and i.name not ilike '\\_private%' escape '\\'
     and (exists (select 1 from dep d where d.dst = i.name and d.module != '{m}')
          or exists (select 1 from use_site s where s.name = i.name and s.use_module != '{m}'
                     and s.is_definition = 0)
@@ -356,7 +353,7 @@ join reachable on reachable.n = i.name
 left join decl_range r on r.name = i.name and r.module = i.module
 left join use_site u on u.name = i.name and u.use_module = i.module and u.is_definition = 1
 left join tainted t on t.n = i.name
-where i.module = '{m}' and i.internal = 0 and i.name not like '\\_private%' escape '\\'
+where i.module = '{m}' and i.internal = 0 and i.name not ilike '\\_private%' escape '\\'
   and (r.name is not null or u.name is not null)
 order by l, c") fun row => do
     let n ← (row.getObjValAs? String "n").toOption
@@ -408,7 +405,7 @@ seeded(n) as (
   join reachable on reachable.n = i.name
   left join decl_range r on r.name = i.name and r.module = i.module
   left join use_site u on u.name = i.name and u.use_module = i.module and u.is_definition = 1
-  where i.module = '{m}' and i.internal = 0 and i.name not like '\\_private%' escape '\\'
+  where i.module = '{m}' and i.internal = 0 and i.name not ilike '\\_private%' escape '\\'
     and (r.sl1 in ({onInstanceLine}) or u.l1 in ({onInstanceLine}))
 ),
 published(root, n) as (
@@ -427,7 +424,7 @@ from published
 join dep d on d.src = published.n and d.module = '{m}'
 join decl_info b on b.name = d.dst and b.module = '{m}'
 join decl_info r on r.name = published.root and r.module = '{m}'
-where d.dst like '\\_private%' escape '\\'
+where d.dst ilike '\\_private%' escape '\\'
 order by i, p") fun row => do
     let i ← (row.getObjValAs? String "i").toOption
     let p ← (row.getObjValAs? String "p").toOption

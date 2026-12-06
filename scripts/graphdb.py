@@ -6,11 +6,20 @@ index-aligned form `svd-layout`, `community` and `concept` all three want.
 
 Run from the repository being indexed — the paths below are relative to it, as the tool's are.
 """
+import json
 import os
-import sqlite3
+import subprocess
 
-DB = '.lake/build/refactor-index.db'
+DB = '.lake/build/refactor-index.duckdb'
 OUT = 'refactor-graph-%s.tsv'      # beside the page `lean-refactor graph` writes by default
+
+
+def _query(db, sql):
+    idx_sql = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'idx-sql')
+    r = subprocess.run([idx_sql, '--db', db, sql], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f'idx-sql failed on {db}: {r.stderr.strip()}')
+    return json.loads(r.stdout) if r.stdout.strip() else []
 
 
 def group(source):
@@ -31,10 +40,8 @@ def graph(db=DB):
     if not os.path.exists(db):
         raise SystemExit(f'no {db} in {os.getcwd()} — run this from the repository being indexed, '
                          f'after `lean-refactor index`')
-    c = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
-    rows = c.execute('select n, s from graph_node').fetchall()
-    eds = c.execute('select s, t from graph_edge').fetchall()
-    c.close()
+    rows = [(r['n'], r['s']) for r in _query(db, 'select n, s from graph_node')]
+    eds = [(r['s'], r['t']) for r in _query(db, 'select s, t from graph_edge')]
     if not rows:
         raise SystemExit(f'{db} holds no declarations — run `lean-refactor index --full` first')
     idx, names, sources = {}, [], []
