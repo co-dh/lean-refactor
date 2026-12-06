@@ -473,14 +473,15 @@ private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String
   finally
     removeIfPresent tmp
 
-private def pingServer (dbPath : String) (info : ServerInfo) (timeoutSecs : Nat := 2) : IO Bool := do
-  let (rc, _, err, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok" (some timeoutSecs)
-  if rc == 0 then return true
+/-- `none` when the server answers, else why it did not (the failed command's exit code and stderr). -/
+private def pingServer (dbPath : String) (info : ServerInfo) (timeoutSecs : Nat := 2) : IO (Option String) := do
+  let (rc, _, err, cmd) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok" (some timeoutSecs)
+  if rc == 0 then return none
   if (parseDuckError err).any (classifyDuckError .transient) then
     IO.sleep 50
-    let (rc2, _, _, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok" (some timeoutSecs)
-    return rc2 == 0
-  return false
+    let (rc2, _, err2, cmd2) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok" (some timeoutSecs)
+    return if rc2 == 0 then none else some s!"{cmd2} exit {rc2}: {oneLine (formatDuckStderr err2)}"
+  return some s!"{cmd} exit {rc}: {oneLine (formatDuckStderr err)}"
 
 private def parseListenPort (text : String) : Option Nat :=
   match ((text.trimAscii.toString.splitOn "\n").headD "").splitOn "quack:localhost:" with
@@ -566,7 +567,7 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
           port? := parseListenPort uriText
       if let some port := port? then
         let info : ServerInfo := { port, token, pid := srvPid }
-        if ← pingServer dbPath info then
+        if (← pingServer dbPath info).isNone then
           writeSecretFile (quackPath dbPath) s!"{info.port} {info.token} {info.pid}\n{dbPath}\n"
           IO.FS.writeFile (usedPath dbPath) ""
           spawnWatchdog dbPath srvPid
@@ -584,21 +585,20 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
     removeIfPresent initSql
     removeIfPresent uriFile
 
-/-- A process holds a POSIX lock on `dbPath` (read from `/proc/locks`, which lists foreign pid namespaces too):
-    starting a second duckdb on it can only fail, and its failure overwrites `.quack.err`. -/
+/-- Some process holds the db's lock: a read-only open takes the shared lock and fails on an exclusive one.
+    Asked of duckdb itself, not `/proc/locks`, which hides a lock held by a process in another pid namespace
+    (a server started outside the sandbox) — the very case this guards.  Starting a second duckdb on a held
+    lock can only fail, and its failure overwrites `.quack.err`. -/
 private def dbLockHeld (dbPath : String) : IO Bool := do
-  let out ← IO.Process.output { cmd := "stat", args := #["-c", "%i", dbPath] }
-  if out.exitCode != 0 then return false
-  let ino := out.stdout.trimAscii.toString
-  let locks ← IO.FS.readFile "/proc/locks"
-  return (locks.splitOn "\n").any fun l =>
-    match l.splitOn " " |>.filter (· ≠ "") with
-    | _ :: "POSIX" :: _ :: "WRITE" :: _ :: dev :: _ => (dev.splitOn ":").getLast? == some ino
-    | _ => false
+  unless ← System.FilePath.pathExists dbPath do return false
+  let out ← IO.Process.output { cmd := ← duckdbBin, args := #["-agent", "-json", "-readonly", "-c", "SELECT 1", dbPath], env := noProxy }
+  return out.exitCode != 0 && (parseDuckError out.stderr).any (classifyDuckError .locked)
 
-private def lockedMsg (dbPath : String) (old? : Option ServerInfo) (detail : String) : String :=
+/-- The fatal error for a db whose lock is held by a server this process cannot reach; `ping` is why the
+    server named by `.quack` did not answer (`pingServer`'s stderr), `detail` what else failed. -/
+private def lockedMsg (dbPath : String) (old? : Option ServerInfo) (ping detail : String) : String :=
   let srv := match old? with
-    | some i => s!"the Quack server in {quackPath dbPath} (port {i.port}, pid {i.pid}) does not answer this process"
+    | some i => s!"the Quack server in {quackPath dbPath} (port {i.port}, pid {i.pid}) does not answer this process{ping}"
     | none => s!"{quackPath dbPath} is missing"
   s!"{dbPath} is locked by another process and {srv}; a process in another network namespace (the Claude Code Bash sandbox) cannot reach a server started outside it, so run this command outside the sandbox: alone, by its full path, with no `cd`, `;`, `&&`, pipe or redirect, so `sandbox.excludedCommands` matches it{detail}"
 
@@ -607,19 +607,24 @@ private def lockedMsg (dbPath : String) (old? : Option ServerInfo) (detail : Str
 public def ensureServer (dbPath : String) : IO ServerInfo := do
   let dbPath ← canonicalDbPath dbPath
   if let some info ← readServerInfo? dbPath then
-    if ← pingServer dbPath info 2 then
+    if (← pingServer dbPath info 2).isNone then
       serverCache.modify (·.insert dbPath info)
       return info
   withLockPath (dbPath ++ ".lock") do
+    let mut why := ""
     if let some info ← readServerInfo? dbPath then
-      if ← pingServer dbPath info 2 then
+      let p ← pingServer dbPath info 2
+      if p.isNone then
         serverCache.modify (·.insert dbPath info)
         return info
+      why := p.getD ""
       if ← isPidAlive info.pid then
         IO.sleep 250
-        if ← pingServer dbPath info 10 then
+        let p ← pingServer dbPath info 10
+        if p.isNone then
           serverCache.modify (·.insert dbPath info)
           return info
+        why := p.getD ""
         if (← isPidAlive info.pid) && (← pidMatchesDb info.pid dbPath) then
           killPid info.pid
     -- `.quack` stays until a new server holds the db lock (its start overwrites it): a pid missing from
@@ -627,14 +632,15 @@ public def ensureServer (dbPath : String) : IO ServerInfo := do
     let old? ← readServerInfo? dbPath
     let bin ← duckdbBin
     let existed := (← System.FilePath.pathExists dbPath) || (← System.FilePath.pathExists (dbPath ++ ".wal"))
-    -- a held lock with a `.quack` that does not answer: a live server out of reach; starting one would fail and clobber `.quack.err`
-    if old?.isSome && (← dbLockHeld dbPath) then throw <| IO.userError (lockedMsg dbPath old? "")
+    let ping := if why.isEmpty then "" else s!" ({why})"
+    -- a held lock and no server that answers: a live server out of reach; starting one would fail and clobber `.quack.err`
+    if ← dbLockHeld dbPath then throw <| IO.userError (lockedMsg dbPath old? ping "")
     match ← startServerOnce dbPath with
     | .ok info => return info
     | .error errText =>
       let derr? := parseDuckError errText
       if derr?.any (classifyDuckError .locked) then
-        throw <| IO.userError (lockedMsg dbPath old? s!" ({formatDuckStderr errText})")
+        throw <| IO.userError (lockedMsg dbPath old? ping s!" ({formatDuckStderr errText})")
       if existed && derr?.any (classifyDuckError .openDb) then
         removeDbFiles dbPath
         removeIfPresent (quackPath dbPath)
@@ -666,7 +672,7 @@ public def stopServer (dbPath : String) : IO Unit := do
     serverCache.modify (·.erase dbPath)
     if let some info ← readServerInfo? dbPath then
       if ← isPidAlive info.pid then
-        if ← pingServer dbPath info then
+        if (← pingServer dbPath info).isNone then
           checkpointWithInfo dbPath info
           let (rc2, _, err2, cmd2) ← runQuackQueryRaw dbPath info s!"CALL quack_stop('quack:localhost:{info.port}')"
           unless rc2 == 0 do

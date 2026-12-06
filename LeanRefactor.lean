@@ -1776,11 +1776,11 @@ private def builtFromSource (path : String) : IO Bool := do
   let .ok moduleName := ← moduleNameOf? path | return false
   builtIn "." moduleName path
 
-/-- Refresh the target repository's index and return its database path.  Any failure — no build
-    directory, the refresh throws — prints the one-line unavailability note on stderr and returns
-    `none`; the callers then fall back to per-file elaboration, never aborting a rename because
-    the index is unavailable.  `strict` is for the read-only reports, which answer from the rows
-    alone: a module edited since its build then makes the index unavailable, where an edit command
+/-- Refresh the target repository's index and return its database path.  `none` only when the
+    repository has no build directory, so there is no index to refresh (the callers elaborate per file);
+    every failure of the index itself (the refresh throws, a stale split part, a Quack server out of
+    reach) propagates and the command exits non-zero.  `strict` is for the read-only reports, which
+    answer from the rows alone: a module edited since its build then fails, where an edit command
     is told the names and proceeds (`Index.freshen`). -/
 private def refreshedIndex? (strict := false) : IO (Option String) := do
   let buildDir := Db.buildDir
@@ -1793,17 +1793,13 @@ private def refreshedIndex? (strict := false) : IO (Option String) := do
   -- verify build, but a driver consults the index FIRST, so the guard there is reached only after
   -- the hang it was written to prevent — measured at 37 minutes of a `modularize --glob` that had
   -- printed nothing.
-  if ← staleSplitParts then return none
+  if ← staleSplitParts then throw <| IO.userError "the index was not refreshed: stale split parts (listed above)"
   let repo ← Db.locate
-  let dbPath := repo.db
-  try
-    -- Every package, not only this one: the query reads them all.  On stderr, so a query's own
-    -- output stays parseable.
-    _ ← Index.freshen repo #[] strict builtIn IO.eprintln
-    pure (some dbPath)
-  catch e =>
-    IO.eprintln s!"refactor index unavailable ({toString e}); falling back to per-file elaboration"
-    pure none
+  -- Every package, not only this one: the query reads them all.  On stderr, so a query's own
+  -- output stays parseable.  A failure propagates: a fallback would answer from per-file elaboration
+  -- and hide the cause (a Quack server out of reach of the sandbox surfaced as a later unrelated error).
+  _ ← Index.freshen repo #[] strict builtIn IO.eprintln
+  pure (some repo.db)
 
 /-- The files a rename of `declNames` can edit, read off the index instead of elaborating every file
     whose text holds the short name — measured on a two-name rename, 46 of 76 such files (61% of the
@@ -2540,7 +2536,7 @@ private def dupReport (minNodes : Nat) : IO UInt32 := do
     IO.println s!"  {group.sites.size}× in {files.size} file(s), {group.nodes} nodes:"
     for site in group.sites do
       unless sources.contains site.source do
-        let text ← try IO.FS.readFile site.source catch _ => pure ""
+        let text ← IO.FS.readFile site.source
         sources := sources.insert site.source (text, FileMap.ofString text)
       let (text, fileMap) := sources[site.source]!
       let line := (fileMap.toPosition ⟨site.b0⟩).line
