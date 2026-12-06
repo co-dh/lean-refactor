@@ -28,6 +28,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cp -r "$root/scripts/fixtures/idxattr"/. "$work"/
+cp "$root/lean-toolchain" "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix
 started=1

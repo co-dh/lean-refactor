@@ -18,6 +18,7 @@ root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/rename-group"/. "$work"/
+cp "$root/lean-toolchain" "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Grp
 

@@ -15,6 +15,7 @@ root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/collapse"/. "$work"/
+cp "$root/lean-toolchain" "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix
 out=$("$root/scripts/lean-refactor" collapse Fix.Alg.RelSet.Edit.leqN Fix.Alg.RelSet.leRel --apply)

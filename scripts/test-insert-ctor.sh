@@ -12,6 +12,7 @@ root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/insert-ctor"/. "$work"/
+cp "$root/lean-toolchain" "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Ctor
 sed -i 's/^  enc : Enc$/  enc : Enc\n  d : Nat := 7/' Ctor/Base.lean

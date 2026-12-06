@@ -20,6 +20,7 @@ fixture="$root/scripts/fixtures/inspect-sibling-ns"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -r "$fixture"/. "$work"/
+cp "$root/lean-toolchain" "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q
 "$root/scripts/lean-refactor" index --full >/dev/null

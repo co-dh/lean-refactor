@@ -18,6 +18,7 @@ mkdir -p /data/tmp
 work=$(mktemp -d -p /data/tmp)
 trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/rename-selfns"/. "$work"/
+cp "$root/lean-toolchain" "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Self
 

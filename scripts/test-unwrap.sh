@@ -17,6 +17,7 @@ root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-unwrap.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/unwrap"/. "$work"/
+cp "$root/lean-toolchain" "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix
 cp Base.total Fix/Base.lean

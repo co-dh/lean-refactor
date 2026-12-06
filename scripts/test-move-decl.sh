@@ -13,6 +13,7 @@ root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/move-decl"/. "$work"/
+cp "$root/lean-toolchain" "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix
 out=$("$root/scripts/lean-refactor" move-decl Fix/Moved.lean Fix.Pt Fix.Pt.sw Fix.instInhabitedPt --apply)

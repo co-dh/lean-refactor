@@ -14,6 +14,7 @@ root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-coerce.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/coerce"/. "$work"/
+cp "$root/lean-toolchain" "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix.Base
 conv='Nat USize Nat.toUSize USize Nat USize.toNat'
