@@ -5,6 +5,7 @@ import Lean
 import LeanRefactor.Elaborate
 import LeanRefactor.Fork
 import LeanRefactor.Graph
+import LeanRefactor.Halstead
 import LeanRefactor.Index
 import LeanRefactor.Query
 import LeanRefactor.SyntaxQuery
@@ -5471,6 +5472,8 @@ private def usage : String := String.intercalate "\n" [
   row "  --same-proof" "... declarations whose proof term has the same shape",
   row "inspect d" "call sites of d",
   row "graph [out.html]" "the dependency graph as one page (default refactor-graph.html)",
+  row "halstead db m..." "n₁ n₂ N₁ N₂ V E per declaration of module m, from db (TSV; a total row per module)",
+  row "halstead-diff nA dA nB dB m... [--only-b m...]" "the same for two indexes, as markdown",
   "",
   "rename",
   row "rename (old r)..." "old is a declaration, a module, a .lean file, or a notation token",
@@ -5592,6 +5595,9 @@ private def inspectReport (selector? : Option String) (declName : String) : IO U
       reportOutputs outputs
 
 def main (args : List String) : IO UInt32 := do
+  -- Reads only the db and the sources it names, so it runs from any directory, before the `LEAN_PATH` check.
+  if let "halstead" :: dbPath :: modules := args then return ← Halstead.run dbPath modules
+  if let "halstead-diff" :: rest := args then return ← Halstead.runDiff rest
   -- Flags mean the same thing for every command that takes them, so they are read once here rather
   -- than in each arm; that also makes their position in the argument list free.
   let apply := args.contains "--apply"
