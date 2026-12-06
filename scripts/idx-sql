@@ -1,0 +1,64 @@
+#!/bin/sh
+# idx-sql — run SQL against the index's DuckDB Quack server (printing -json by default, or -noheader -list with --list).
+set -eu
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+duckdb="${LEAN_REFACTOR_DUCKDB:-duckdb}"
+db=.lake/build/refactor-index.duckdb
+fmt="-json"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --list) fmt="-noheader -list"; shift ;;
+    --db) [ $# -ge 2 ] || { echo "idx-sql: --db needs a path" >&2; exit 2; }; db=$2; shift 2 ;;
+    -*) echo "idx-sql: unknown option '$1'" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 1 ] || { echo "usage: idx-sql [--list] [--db <path>] <sql>" >&2; exit 2; }
+sql=$1
+
+umask 077
+tmp=$(mktemp)
+err=$(mktemp)
+trap 'rm -f "$tmp" "$err"' EXIT
+
+ensure_srv() {
+  if [ -f lakefile.lean ] || [ -f lakefile.toml ]; then
+    "$root/scripts/lean-refactor" serve "$db" >/dev/null
+  else
+    [ -x "$root/.lake/build/bin/lean-refactor" ] || (cd "$root" && ./scripts/cap lake build -q) >/dev/null
+    "$root/.lake/build/bin/lean-refactor" serve "$db" >/dev/null
+  fi
+}
+
+run_once() {
+  read -r port token _pid < "${db}.quack" || return 1
+  cat > "$tmp" <<EOF
+LOAD httpfs;
+LOAD quack;
+ATTACH 'quack:localhost:$port' AS r (TOKEN '$token');
+USE r;
+$sql
+EOF
+  "$duckdb" -no-agent $fmt -f "$tmp" 2>"$err"
+}
+
+[ -f "${db}.quack" ] || ensure_srv
+rc=0
+run_once || rc=$?
+if [ "$rc" -ne 0 ] && grep -qE "Could not connect to server|Connection refused|Invalid token|Unauthorized" "$err"; then
+  ensure_srv
+  rc=0
+  run_once || rc=$?
+fi
+n=0
+while [ "$rc" -ne 0 ] && [ "$n" -lt 2 ] && grep -qE "Resource temporarily unavailable|Server returned nothing" "$err"; do
+  n=$((n + 1))
+  sleep 0.1
+  rc=0
+  run_once || rc=$?
+done
+if [ "$rc" -ne 0 ]; then
+  cat "$err" >&2
+  exit "$rc"
+fi

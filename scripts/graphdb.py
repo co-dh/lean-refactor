@@ -15,11 +15,10 @@ OUT = 'refactor-graph-%s.tsv'      # beside the page `lean-refactor graph` write
 
 
 def _query(db, sql):
-    duckdb = os.environ.get('LEAN_REFACTOR_DUCKDB', 'duckdb')
-    r = subprocess.run([duckdb, '-no-agent', '-readonly', '-json', db, '-c', sql],
-                       capture_output=True, text=True)
+    idx_sql = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'idx-sql')
+    r = subprocess.run([idx_sql, '--db', db, sql], capture_output=True, text=True)
     if r.returncode != 0:
-        raise SystemExit(f'{duckdb} failed on {db}: {r.stderr.strip()}')
+        raise SystemExit(f'idx-sql failed on {db}: {r.stderr.strip()}')
     return json.loads(r.stdout) if r.stdout.strip() else []
 
 

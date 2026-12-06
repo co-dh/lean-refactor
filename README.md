@@ -62,6 +62,7 @@ usage: lean-refactor command [args] [--in g] [--apply]
 query
   index [--full] [-K k=v]                 bring the index up to date: changed modules only, every package;
                                           fails naming each module edited since its last build
+  serve [--stop]                          start or stop the DuckDB Quack server for the repository index
   uses d                                  modules that use d
   stmt frag                               signatures of declarations whose name has frag in it
   dup [--min-nodes n]                     repeated source subtrees
@@ -69,6 +70,8 @@ query
     --same-proof                          ... declarations whose proof term has the same shape
   inspect d                               call sites of d
   graph [out.html]                        the dependency graph as one page (default refactor-graph.html)
+  halstead db m...                        n₁ n₂ N₁ N₂ V E per declaration of module m, from db (TSV; a total row per module)
+  halstead-diff nA dA nB dB m... [--only-b m...]  the same for two indexes, as markdown
 
 rename
   rename (old r)...                       old is a declaration, a module, a .lean file, or a notation token
@@ -144,9 +147,16 @@ guessed — write the module as its path to say which you meant.
 
 ## DuckDB index
 
-`index` writes the derived cache at `.lake/build/refactor-index.duckdb`. It is safe to delete: the next
-`index` recreates it. Positions in `decl_range` and `use_site` are zero-based UTF-16 LSP positions;
-`syntax_node.b0` and `b1` are byte offsets into the source file. The DDL is `LeanRefactor.Db.schemaSql`.
+`index` writes the derived cache at `.lake/build/refactor-index.duckdb`, owned by one detached
+DuckDB Quack server (`quack`/`httpfs` extensions; set `LEAN_REFACTOR_DUCKDB` if the binary is not
+`duckdb`). It is safe to delete after `lean-refactor serve --stop`: the next `index` recreates it.
+Positions in `decl_range` and `use_site` are zero-based UTF-16 LSP positions; `syntax_node.b0` and
+`b1` are byte offsets into the source file. The DDL is `LeanRefactor.Db.schemaSql`.
+
+The server is started on demand and records `port token pid` in `.lake/build/refactor-index.duckdb.quack`
+(mode `0600`); `lean-refactor serve [--stop]` starts or stops it explicitly. Every refresh writes in
+place inside one transaction per package, so concurrent readers see the previous committed index via
+snapshot isolation until commit, while concurrent `index` runs queue on `.lake/build/refactor-index.duckdb.lock`.
 
 The database stays up to date by itself: every command that reads it first runs the same freshness check
 as `index`, over every package of the repository (root and nested), because a query reads all their rows.
@@ -160,12 +170,13 @@ compiled) has unchanged artefacts and so stale rows: it is named with the `lake 
 it, and the command fails — a query exits nonzero, a rename falls back to per-file elaboration — rather than
 answering from those rows. So does a package with indexed rows but no build directory.
 
-A reader that bypasses the tool (`duckdb -no-agent -readonly .lake/build/refactor-index.duckdb` on the
-file; set `LEAN_REFACTOR_DUCKDB` if the binary is not `duckdb`) runs `lean-refactor index` first: on
-an unchanged repository it re-extracts nothing and returns in well under a second. `module.source`
-stays root-relative (`sub/Sub/X.lean`); `--full` discards the database and runs only from the root.
-A database found under a nested package is left from an older version of the tool: every run that
-refreshes the index names it on stderr as stale, and it can be deleted.
+A reader that bypasses the tool queries through the Quack server (`./scripts/idx-sql "<sql>"`, or
+`./scripts/idx-sql --list "<sql>"`; opening `.lake/build/refactor-index.duckdb` directly while the
+server holds it hits DuckDB's file lock) and runs `lean-refactor index` first: on an unchanged
+repository it re-extracts nothing and returns in well under a second. `module.source` stays
+root-relative (`sub/Sub/X.lean`); `--full` re-extracts every module in place and runs only from the
+root. A database found under a nested package is left from an older version of the tool: every run
+that refreshes the index names it on stderr as stale, and it can be deleted.
 
 The nine tables below are the whole readable schema. (Two more, `syntax_node_in` and
 `decl_stmt_in`, exist only inside a refresh: it fills them, interns their names into IDs, and empties
@@ -378,7 +389,9 @@ one row of the group suffices. It is a view (measured ~0.05 s on rel in DuckDB),
 ### Queries
 
 What the tool asks the index, and what a person usefully asks it beyond the commands. Every one runs
-against `.lake/build/refactor-index.duckdb` with `duckdb -no-agent -readonly .lake/build/refactor-index.duckdb`.
+through the Quack server with `./scripts/idx-sql "<sql>"` (printing JSON; pass `--list` for TSV/list
+output, or stop the server with `lean-refactor serve --stop` before opening `.lake/build/refactor-index.duckdb`
+directly).
 
 ```sql
 -- Where is it declared, and on what line?  (`stmt` does this, plus the signature.)

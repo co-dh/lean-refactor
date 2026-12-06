@@ -13,14 +13,12 @@
 set -e
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap '"$root/scripts/lean-refactor" serve --stop >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/idxattr"/. "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix
 "$root/scripts/lean-refactor" index --full >/dev/null
-db=.lake/build/refactor-index.duckdb
-duckdb="${LEAN_REFACTOR_DUCKDB:-duckdb}"
-q() { "$duckdb" -no-agent -readonly -noheader -list "$db" -c "$1"; }
+q() { "$root/scripts/idx-sql" --list "$1"; }
 
 fail=0
 check() {
