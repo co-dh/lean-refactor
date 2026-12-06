@@ -315,14 +315,15 @@ union
 select o.module, o.dst, 'open', o.ns from open_ns o where o.module <> o.dst;
 "
 
-/-- True when the database already carries `schemaVersion` in `meta`.
-    Any failure (missing file, missing `meta` table, corrupt db) means not current. -/
+/-- True when `dbPath` exists, has a `meta` table, and records `schemaVersion`.
+    Returns `false` only when the file or `meta` table is missing; DuckDB errors propagate. -/
 public def schemaCurrent (dbPath : String) : IO Bool := do
   unless ← System.FilePath.pathExists dbPath do return false
-  try
-    let .arr rows ← query dbPath "select value from meta where key = 'schema_version';" | return false
-    return rows[0]?.bind (·.getObjValAs? String "value" |>.toOption) == some schemaVersion
-  catch _ => return false
+  let hasMeta ← queryNat dbPath
+    "select count(*) as n from information_schema.tables where table_schema = 'main' and table_name = 'meta';" "n"
+  if hasMeta == 0 then return false
+  let .arr rows ← query dbPath "select value from meta where key = 'schema_version';" | return false
+  return rows[0]?.bind (·.getObjValAs? String "value" |>.toOption) == some schemaVersion
 
 /-- Apply `schemaSql` when the database is new or its `meta.schema_version` differs from `schemaVersion`.
     Returns `true` when the schema was (re)created, `false` when the existing database was already current.
