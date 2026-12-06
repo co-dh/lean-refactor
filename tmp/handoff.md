@@ -1,7 +1,3 @@
-# handoff: index-backed rename step 2 (TOOL-IDX)
-- done: rename/collapse choose sites from rn_* rows (LeanRefactor/SiteIndex.lean); elaboration only in the final build check; --no-index and LEAN_REFACTOR_FORCE_ELAB select the elaborating oracle.
-- done (owner's rule): the index covers every module a Lake target of the package builds.  `Elaborate.targetModule?` / `moduleNameOfPath` (now IO) read path -> module from `Package.findModuleBySrc?` (every lean_lib with srcDir/roots/globs, every lean_exe root), so `gates/Gates.lean` is `Gates`; `Elaborate.targetSource?` is the reverse and `Index.withSources` uses it before calling an artefact source-less.  A file no target builds, or whose build has no .ilean, stays an error naming the file and the reason (scanFileFor), exit 1, nothing written.  No elaboration fallback.
-- test: test-rename-builds (f) = lean_exe with srcDir `gates` in the fixture; (e) checks the "no lean_lib or lean_exe builds" reason.
-- real preview on rel (collapse Rel.Core.Rel.union Max.max, `--in '**.lean,!Bench/**.lean,!attic/**.lean'`): 21.8 s wall, staging 18.5 s, 0 elaborations by rows (1 file staged by text); rows output byte-identical to LEAN_REFACTOR_FORCE_ELAB=1 (38.5 s staging) apart from the staging-time line.  Without `!attic`, `attic/CylinderList.lean` (no target builds it) is an error, exit 1, as specified.
-- test suite: all pass except test-unwrap (first failing line: `error: target is out-of-date and needs to be rebuilt`, log line 23) and test-insert-ctor (same line, log line 21); both fail the same way on base a258247.
-- cost left: SyntaxQuery.nodesOfModule loads every syntax_node row of each file; not reworked (owner accepts ~20 s).
+# handoff TOOL-COLLAPSE
+- done: unfoldsAway/eqnEdit/isOnly in LeanRefactor.lean (collapse section), collapseGlob strict, new fixture+test-collapse.sh
+- failing: index-path env (SiteIndex.load) is a synthetic axiom env, so unfoldsAway is false for abbrev; FORCE_ELAB path works. Need reducibility from the index/rows.
