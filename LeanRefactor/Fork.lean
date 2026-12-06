@@ -1,6 +1,7 @@
 module
 
 import Lean
+import LeanRefactor.Elaborate
 
 namespace LeanRefactor.Fork
 
@@ -30,9 +31,11 @@ public def scanJobs : IO Nat := do
     workers never get the same position.  A worker is a dedicated thread that only waits on its
     child process: the Lean environment lives in the child, one per file, never shared.
     Results carry their input index, so the report stays in glob order however the workers finish and
-    two runs of the same command stay diffable. -/
+    two runs of the same command stay diffable.
+    The setups the children need are prepared first (`Elaborate.withSetups`); a `job` spawns its
+    child with `Elaborate.childEnv`. -/
 public def mapFilesParallel {α : Type} (jobs : Nat) (paths : Array String)
-    (job : String → IO α) : IO (Array α) := do
+    (job : String → IO α) : IO (Array α) := Elaborate.withSetups paths do
   let mut sized := #[]
   for index in [0:paths.size] do
     let path := paths[index]!

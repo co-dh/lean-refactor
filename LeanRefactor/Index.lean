@@ -292,8 +292,8 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
     unless stale.isEmpty do
       for i in [0:(stale.size + size - 1) / size] do
         let batch := stale.extract (i * size) ((i + 1) * size)
-        let outputs ← mapFilesParallel (← scanJobs) (batch.map (·.source)) fun path =>
-          tryCatch (IO.Process.output { cmd := self, args := #["syntax-rows", path] }) fun e =>
+        let outputs ← mapFilesParallel (← scanJobs) (batch.map (·.source)) fun path => do
+          tryCatch (IO.Process.output { cmd := self, args := #["syntax-rows", path], env := (← Elaborate.childEnv) }) fun e =>
             throw <| IO.userError s!"{path}: cannot spawn the `syntax-rows` child: {e}"
         let mut groups : Array (Array String) := Array.replicate Db.childGroupCount #[]
         for (m, output) in batch.zip outputs do

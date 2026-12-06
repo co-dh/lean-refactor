@@ -500,12 +500,6 @@ private def selectedFiles (pattern : String) (mentioning : Array String := #[]) 
     IO.println s!"scanning {selected.size} of {matched.size} file(s) matching `{pattern}`; the rest do not mention {wanted}"
   return selected
 
-private def moduleNameOfPath (path : String) : Except String String := do
-  unless path.endsWith ".lean" do throw s!"not a Lean source file: {path}"
-  let relative := if path.startsWith "./" then path.drop 2 else path
-  if relative.startsWith "/" then throw "source selector must be relative to the repository root"
-  pure <| (relative.dropEnd 5).replace "/" "."
-
 /-- Print `context` before the error and give back `none`, so the caller keeps the exit code:
     `let some x ← okOr s!"{path}: " e | return 1`. -/
 private def okOr {α : Type} (context : String) : Except String α → IO (Option α)
@@ -1674,29 +1668,59 @@ private def reportOutputs (outputs : Array IO.Process.Output) : IO UInt32 := do
     package on every invocation, which measured 110 ms of the 305 ms a small file costs, and the
     parent is by construction the up-to-date build that a `lake exe` would have selected. -/
 private def spawnSelf (args : Array String) : IO IO.Process.Output := do
-  IO.Process.output { cmd := (← IO.appPath).toString, args }
+  IO.Process.output { cmd := (← IO.appPath).toString, args, env := ← childEnv }
 
 /-- `spawnSelf` with the child's stderr passed straight through, so a staging child's progress lines
     show while it runs instead of after it exits; its stdout is still collected. -/
 private def spawnSelfStreaming (args : Array String) : IO IO.Process.Output := do
   let child ← IO.Process.spawn
-    { cmd := (← IO.appPath).toString, args, stdout := .piped, stderr := .inherit, stdin := .null }
+    { cmd := (← IO.appPath).toString, args, stdout := .piped, stderr := .inherit, stdin := .null, env := ← childEnv }
   let stdout ← child.stdout.readToEnd
   return { exitCode := ← child.wait, stdout, stderr := "" }
+
+/-- Build, once and serially, the modules of the files whose source differs from `before`, and on a
+    failed build put every one of them back and build the same modules again, which rewrites the
+    artefacts the failed build left of the rejected edit (`restoreAfterBuild`).  A file is a module
+    lake builds when its setup names a package; one no target builds has none, and no `.olean`.
+    Runs inside the `withSetups` that prepared the children's setups. -/
+private def buildChanged (before : Array (String × String)) : IO UInt32 := do
+  let changed ← before.filterM fun (p, s) => return (← IO.FS.readFile p) != s
+  let mods ← changed.filterMapM fun (p, _) => do
+    let .ok m := moduleNameOfPath p | return none
+    return if (← Elaborate.setupOf p m.toName).package?.isSome then some m else none
+  if mods.isEmpty then return 0
+  let args := #["lake", "build"] ++ mods
+  let build ← IO.Process.output { cmd := ← capPath, args }
+  if build.exitCode == 0 then
+    IO.println s!"built the {mods.size} module(s) the edit changed: `{" ".intercalate args.toList}`"
+    return 0
+  IO.eprint build.stdout; IO.eprint build.stderr
+  for (p, s) in changed do IO.FS.writeFile p s
+  let again ← IO.Process.output { cmd := ← capPath, args }
+  IO.eprintln s!"`{" ".intercalate args.toList}` failed after the edit; restored {changed.size} file(s)\
+    {if again.exitCode == 0 then "" else s!", and the restored sources do not build either (exit {again.exitCode}):\n{again.stdout}{again.stderr}"}"
+  return 1
 
 /-- Run one `lean-refactor` subcommand per matching file, each in a CHILD process.
 
     Elaborating a file retains its whole `Environment`, so looping over a glob IN-PROCESS
     accumulates one environment per file.  Measured: a `rename --glob 'Freyd/*.lean'` over 200+
     modules reached 18.3 GB resident and was OOM-killed.  A child per file hands the memory back at
-    every step, and one file's failure no longer takes the run down. -/
-private def forkPerFile (pattern : String) (childArgs : String → Array String)
-    (mentioning : Array String := #[]) : IO UInt32 := do
+    every step, and one file's failure no longer takes the run down.
+    With `apply` each child writes its own file and builds nothing; the modules they changed are
+    built here, once, after the last child (`buildChanged`), so the next command reads `.olean`s
+    of the sources as written. -/
+private def forkPerFile (pattern : String) (childArgs : String → Array String) (apply : Bool)
+    (mentioning : Array String := #[]) (selection? : Option (Array String) := none) : IO UInt32 := do
   if ← staleSplitParts then return 1
-  let selected ← selectedFiles pattern mentioning
+  let selected ← match selection? with
+    | some files => pure files
+    | none => selectedFiles pattern mentioning
   if selected.isEmpty then return 1
-  let outputs ← mapFilesParallel (← scanJobs) selected fun path => spawnSelf (childArgs path)
-  reportOutputs outputs
+  withSetups selected do
+    let before ← if apply then selected.mapM fun (p : String) => return (p, ← IO.FS.readFile p) else pure #[]
+    let status ← reportOutputs (← mapFilesParallel (← scanJobs) selected fun path => spawnSelf (childArgs path))
+    return max status (← buildChanged before)
 
 /-- The freshness guard.  A source file EDITED BUT NOT REBUILT has an unchanged `.ilean` whose
     recorded positions have moved, so the index would point at stale text.  A file may use the
@@ -2559,10 +2583,9 @@ private def renameGlob (dbPath? : Option String) (pattern : String) (renames : A
     (apply : Bool) (inPattern? : Option Bool := none) : IO UInt32 := do
   let selected ← useSelection dbPath? pattern (renames.map (·.declName))
   if selected.isEmpty then return 1
-  let outputs ← mapFilesParallel (← scanJobs) selected fun path =>
-    spawnSelf (#["rename-file", path] ++ renameArgs renames ++ (if apply then #["--apply"] else #[]) ++
-      (match inPattern? with | some true => #["--patterns-only"] | some false => #["--terms-only"] | none => #[]))
-  let status ← reportOutputs outputs
+  let status ← forkPerFile pattern (selection? := some selected) (apply := apply) fun path =>
+    #["rename-file", path] ++ renameArgs renames ++ (if apply then #["--apply"] else #[]) ++
+      (match inPattern? with | some true => #["--patterns-only"] | some false => #["--terms-only"] | none => #[])
   if let some dbPath := dbPath? then
     for r in renames do warnSilentDependents dbPath r.declName
   return status
@@ -2777,7 +2800,7 @@ private def collapseGlob (pattern declName replacement : String) (dropCallArg? :
     what reached 18.3 GB once.  The child's stdout is exactly the record stream the index driver
     imports. -/
 private def nodesOfChild (path : String) : IO (Array SyntaxRows.Node) := do
-  let child ← spawnSelf #["syntax-rows", path]
+  let child ← withSetups #[path] (spawnSelf #["syntax-rows", path])
   if child.exitCode != 0 then
     throw <| IO.userError s!"{path}: the `syntax-rows` child failed: {child.stderr}"
   match Db.childGroups child.stdout with
@@ -2885,7 +2908,7 @@ private def renameTokenFile (path oldToken newToken : String) (apply : Bool) : I
   return 0
 
 private def renameTokenGlob (pattern oldToken newToken : String) (apply : Bool) : IO UInt32 :=
-  forkPerFile pattern
+  forkPerFile pattern (apply := apply)
     (fun path => #["rename-token-file", path, oldToken, newToken] ++ (if apply then #["--apply"] else #[]))
     (mentioning := #[oldToken])
 
@@ -3732,14 +3755,13 @@ private def coerceGlob (stage pattern : String) (args : Array String) (apply : B
   let mut imports : Array (Array Nat) := #[]
   -- Each file's imports that lake builds (the toolchain's ship prebuilt and are no lake target).
   let mut built : Array (Array Name) := #[]
-  let lib := (← findSysroot) / "lib" / "lean"
   for p in files do
     let (is, _, log) ← Elab.parseImports (← IO.FS.readFile p) p
     if log.hasErrors then
       for m in log.toList do IO.eprintln (← m.toString)
       return 1
     imports := imports.push (is.filterMap fun i => mods.findIdx? (· == i.module.toString))
-    built := built.push (← is.map (·.module) |>.filterM fun m => return !(← (modToFilePath lib m "olean").pathExists))
+    built := built.push (← lakeTargets is)
   let jobs ← scanJobs
   -- none: not staged yet; some true: its importers may be elaborated; some false: they may not.
   let mut settled : Array (Option Bool) := files.map fun _ => none
@@ -3755,16 +3777,19 @@ private def coerceGlob (stage pattern : String) (args : Array String) (apply : B
     if ready.isEmpty then break
     -- A file is elaborated against its imports' `.olean`s, which say what the source says only when the
     -- module builds: an importer of a red module would be edited against a stale or missing one.
+    -- A preview only checks that they are built (`--no-build`): it changes nothing, `.lake` included.
+    let build := #["lake", "build"] ++ (if apply then #[] else #["--no-build"])
+    let why := if apply then "does not build" else "is not up to date"
     let need := (ready.flatMap (built[·]!)).toList.eraseDups.toArray
     unless need.isEmpty do
-      let b ← IO.Process.output { cmd := ← capPath, args := #["lake", "build"] ++ need.map toString }
+      let b ← IO.Process.output { cmd := ← capPath, args := build ++ need.map toString }
       if b.exitCode != 0 then
         IO.eprint b.stdout; IO.eprint b.stderr
         let red ← need.filterM fun m => return (← IO.Process.output
-          { cmd := ← capPath, args := #["lake", "build", m.toString] }).exitCode != 0
+          { cmd := ← capPath, args := build.push m.toString }).exitCode != 0
         for i in ready do
-          for m in built[i]!.filter red.contains do IO.eprintln s!"{files[i]!}: imports {m}, which does not build"
-        IO.eprintln s!"stopped: {", ".intercalate (red.map toString).toList} does not build; fix it \
+          for m in built[i]!.filter red.contains do IO.eprintln s!"{files[i]!}: imports {m}, which {why}"
+        IO.eprintln s!"stopped: {", ".intercalate (red.map toString).toList} {why}; fix it \
           (`lake build {red.getD 0 need[0]!}`) before rerunning, no importer of it was edited"
         return 1
     let outputs ← mapFilesParallel jobs (ready.map (files[·]!)) fun p =>
@@ -5865,7 +5890,7 @@ def main (args : List String) : IO UInt32 := do
       -- Whether the new parameter has a default is in the edited declaration, which no built
       -- artefact holds yet: read it there once, in a child, rather than asking the caller.
       let .ok declPath ← fileOf none declName | return 2
-      let binder ← spawnSelf #["insert-arg-binder", declPath, declName, index]
+      let binder ← withSetups #[declPath] (spawnSelf #["insert-arg-binder", declPath, declName, index])
       IO.eprint binder.stderr
       if binder.exitCode != 0 then return binder.exitCode
       let .ok json := Json.parse binder.stdout
@@ -5944,7 +5969,7 @@ def main (args : List String) : IO UInt32 := do
   | ["unused"] =>
       -- Forked, not looped: an in-process loop retained one `Environment` per file and so died on
       -- the third, on `claimElaboration`'s bound.  This subcommand was unusable above two files.
-      return ← forkPerFile (selector?.getD wholeRepository) fun path =>
+      return ← forkPerFile (selector?.getD wholeRepository) (apply := apply) fun path =>
         #["unused-file", path] ++ (if apply then #["--apply"] else #[])
   | ["unused", warningSelector] =>
       let parsed ← match parseWarningSelector warningSelector with
@@ -5953,7 +5978,7 @@ def main (args : List String) : IO UInt32 := do
       if apply then return ← transactionalWarningRefactor parsed
       return ← refactorSuggestedWarnings parsed false
   | ["unused-simp"] =>
-      return ← forkPerFile (selector?.getD wholeRepository) fun path =>
+      return ← forkPerFile (selector?.getD wholeRepository) (apply := apply) fun path =>
         #["unused-simp-file", path] ++ (if apply then #["--apply"] else #[])
   | ["rename-binder", declName, old, new] =>
       let .ok path ← fileOf selector? declName | return 2
