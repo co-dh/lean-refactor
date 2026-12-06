@@ -269,14 +269,15 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
     Db.row #[toString (firstId + i), m.name, (me.map (· / m.source |>.toString)).getD m.source, "", ""]
   let self := (← IO.appPath).toString
   let pid ← IO.Process.getPID
-  let mut tmpFiles : Array String := #[]
+  let tmpRef ← IO.mkRef (#[] : Array String)
   let mut failed : Array (String × String) := #[]
   try
-    let stage (tag table : String) (records : Array String) : IO (Option String × String) := do
-      if records.isEmpty then return (none, "")
+    let stage (tag table : String) (records : Array String) : IO String := do
+      if records.isEmpty then return ""
       let p := s!"{dbPath}.{pid}.{tag}.{table}.rows.tmp"
+      tmpRef.modify (·.push p)
       Db.writeCsvTmp p records
-      return (some p, Db.copySql table p)
+      return Db.copySql table p
     let mut txSql := "begin;\n" ++
       "delete from syntax_node_in;\n" ++
       "delete from decl_stmt_in;\n" ++
@@ -288,9 +289,7 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
         ("dep", oleanRows.deps),
         ("import_edge", oleanRows.imports),
         ("module", moduleRows)] do
-      let (p?, s) ← stage "core" table recs
-      if let some p := p? then tmpFiles := tmpFiles.push p
-      txSql := txSql ++ s
+      txSql := txSql ++ (← stage "core" table recs)
     let size := (← scanJobs) * 8
     unless stale.isEmpty do
       for i in [0:(stale.size + size - 1) / size] do
@@ -306,22 +305,20 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
           match parsed with
           | .ok gs => groups := (groups.zip gs).map fun (a, b) => a ++ b
           | .error cause => failed := failed.push (m.name, cause)
-        let (p0?, s0) ← stage s!"b{i}" "syntax_node_in" groups[0]!
-        let (p1?, s1) ← stage s!"b{i}" "decl_stmt_in" groups[1]!
-        let (p2?, s2) ← stage s!"b{i}" "src_ref" groups[2]!
-        let (p3?, s3) ← stage s!"b{i}" "open_ns" groups[3]!
-        let (p4?, s4) ← stage s!"b{i}" "use_attr" groups[4]!
-        for p? in [p0?, p1?, p2?, p3?, p4?] do
-          if let some p := p? then tmpFiles := tmpFiles.push p
-        if p0?.isSome then txSql := txSql ++ s0 ++ internStagedNodesSql
-        if p1?.isSome then txSql := txSql ++ s1 ++ attachStatementsSql
+        let s0 ← stage s!"b{i}" "syntax_node_in" groups[0]!
+        let s1 ← stage s!"b{i}" "decl_stmt_in" groups[1]!
+        let s2 ← stage s!"b{i}" "src_ref" groups[2]!
+        let s3 ← stage s!"b{i}" "open_ns" groups[3]!
+        let s4 ← stage s!"b{i}" "use_attr" groups[4]!
+        unless s0.isEmpty do txSql := txSql ++ s0 ++ internStagedNodesSql
+        unless s1.isEmpty do txSql := txSql ++ s1 ++ attachStatementsSql
         txSql := txSql ++ s2 ++ s3 ++ s4
     let failedNames := failed.foldl (fun (s : Std.HashSet String) (n, _) => s.insert n) ∅
     txSql := txSql ++ recordHashesSql (stale.filter (!failedNames.contains ·.name)) ++ "commit;\n"
     -- One transaction per refresh: concurrent Quack readers see the previous index until commit.
     Db.exec dbPath txSql
   finally
-    for f in tmpFiles do Db.removeIfPresent f
+    for f in ← tmpRef.get do Db.removeIfPresent f
   unless failed.isEmpty do
     throw <| IO.userError <| String.intercalate "\n" <|
       (failed.map fun (n, cause) => s!"{n}: {cause}").toList ++
