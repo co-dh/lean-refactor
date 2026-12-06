@@ -411,8 +411,10 @@ public def patternRanges (infos : Array (Elab.ContextInfo × Elab.TermInfo)) : A
 /-- Whether `lctx` has a local named by a prefix of `id`, as Lean's local resolution reads `n.f` as
     the local `n` projected: such a local shadows every global `id` could mean. -/
 public def lctxShadows (lctx : LocalContext) (id : Name) : Bool :=
+  -- `Name.append` panics on a macro-scoped component (`_@`), so the prefix is rebuilt component by component.
+  let rebuild (n : Name) : Name → Name := fun | .str _ s => .str n s | .num _ k => .num n k | .anonymous => n
   (List.range id.getNumParts).any fun i =>
-    (lctx.findFromUserName? ((id.components.take (i + 1)).foldl Name.append .anonymous)).isSome
+    (lctx.findFromUserName? ((id.components.take (i + 1)).foldl rebuild .anonymous)).isSome
 
 /-- Every identifier some macro expansion's output names under a local that shadows it: what an
     unhygienic template's identifier needs to know, since it resolves where the template is USED. -/
