@@ -616,7 +616,7 @@ private def capPath : IO String := do
 private def leanArgs (path : String) : IO (Array String) := do
   let mainModule := (← IO.ofExcept (moduleNameOfPath path)).toName
   let setup ← Elaborate.setupOf path mainModule
-  let flags := setup.dynlibs.map (s!"--load-dynlib={·}") ++ setup.plugins.map (s!"--plugin={·}")
+  let flags := setup.dynlibs.map (s!"--load-dynlib={·}") ++ setup.plugins.map (s!"--plugin={·.path}")
   pure (#["lake", "env", "lean"] ++ flags ++ #[path])
 
 /-- The check every transactional refactor is measured against.  NO TARGET is named on purpose: the
@@ -1309,7 +1309,7 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw) (
       else .error s!"line {line}: the survivor `{new}` is not in scope here"
     else if declared && !removed.contains new then .error s!"line {line}: `{new}` is already declared"
     else targets.foldlM (init := c.env) fun env t => if present env t then pure env else
-      match env.addDeclCore 0
+      match env.addDeclCore 0 0
           (.axiomDecl { name := t, levelParams := [], type := .sort .zero, isUnsafe := false }) none (doCheck := false) with
       | .ok env => pure env
       | .error _ => .error s!"line {line}: cannot add `{t}` to the scope there to resolve against"
@@ -3238,7 +3238,7 @@ private def unwrapSite (c? : Option Elab.CommandContextInfo) (env : Environment)
   let some ir := inner.getRange? | throw "the call has no source range"
   let some qr := q.getRange? | throw "the enclosing syntax has no source range"
   let unwrapped (s : Syntax) : Option Syntax := c?.bind (unwrappedArg? · env s)
-  if q.isOfKind ``Lean.Parser.Term.liftMethod && sameRange q[1] inner then
+  if q.isOfKind ``Lean.Parser.Term.nestedAction && sameRange q[1] inner then
     return some #[{ start := qr.start, stop := ir.start, line := 0 }]
   let decl? := above[1]?.filter fun d =>
     d.isOfKind ``Lean.Parser.Term.doIdDecl || d.isOfKind ``Lean.Parser.Term.doPatDecl
@@ -5273,6 +5273,22 @@ private def renameObjectsStage (path stagePath : String) (class? letters? : Opti
   IO.FS.writeFile stagePath (applyEdits source staged)
   return 0
 
+/-- `text` as the fold for `ty`: the printer hides coercions and implicit arguments, so a printed
+    argument can denote another term; the fold is made only when its text elaborates back to the very
+    type it replaces.  A def of its own because Lean 4.36's `do` elaborator cannot solve the universe
+    constraints of this tail when it sits after the loop of `foldAbbrevEdits`. -/
+private def foldBack (text : String) (ty : Expr) : MetaM (Except String String) := do
+  let back : Except String Expr ← match Parser.runParserCategory (← getEnv) `term text with
+    | .error e => pure (Except.error e)
+    | .ok stx => try
+        let e ← (Elab.Term.elabType stx <* Elab.Term.synthesizeSyntheticMVarsNoPostponing).run'
+        pure (Except.ok (← instantiateMVars e))
+      catch ex => pure (Except.error (← ex.toMessageData.toString))
+  match back with
+  | .ok e => if ← Meta.isDefEq e ty then return Except.ok text
+             else return Except.error s!"`{text}` elaborates to `{← Meta.ppExpr e}`"
+  | .error msg => return Except.error s!"`{text}` does not elaborate: {msg}"
+
 open Elab in
 /-- Edits writing the abbreviation `d` wherever the source writes a type that is an instance of its
     body — `Alg F X` for `F.obj X ⟶ X`.  Decided by unifying the body (its parameters as metavariables,
@@ -5293,7 +5309,7 @@ private def foldAbbrevEdits (d : Name) (inst? : Option String) (source : String)
     if ti.isBinder || ti.expr.getAppFn.constName? != head then continue
     let some range := ti.stx.getRange? | continue
     let line := (fileMap.toPosition range.start).line
-    let text? ← withLocalContext ci ti.lctx do
+    let text? : Option (Except String String) ← withLocalContext ci ti.lctx do
       let ty ← instantiateMVars ti.expr
       if ty.hasMVar then return none
       -- Only a TYPE is folded: a term or pattern position (`(xs, ys)`) is never a candidate.
@@ -5338,18 +5354,7 @@ private def foldAbbrevEdits (d : Name) (inst? : Option String) (source : String)
         let wrapped := s.startsWith "(" && s.endsWith ")"
         shown := shown.push (if s.any (·.isWhitespace) && !wrapped then s!"({s})" else s)
       let text := String.intercalate " " (toString (← unresolveNameGlobal d) :: shown.toList)
-      -- The printer hides coercions and implicit arguments, so a printed argument can denote another
-      -- term: the fold is made only when its text elaborates back to the very type it replaces.
-      let back ← match Parser.runParserCategory (← getEnv) `term text with
-        | .error e => pure (Except.error e)
-        | .ok stx => try
-            let e ← (Term.elabType stx <* Term.synthesizeSyntheticMVarsNoPostponing).run'
-            pure (.ok (← instantiateMVars e))
-          catch ex => pure (.error (← ex.toMessageData.toString))
-      match back with
-      | .ok e => if ← Meta.isDefEq e ty then return some (Except.ok text)
-                 else return some (.error s!"`{text}` elaborates to `{← Meta.ppExpr e}`")
-      | .error msg => return some (.error s!"`{text}` does not elaborate: {msg}")
+      return some (← foldBack text ty)
     match text? with
     | none => continue
     | some (.error why) => refused := refused.push s!"line {line}: stays — {why}"

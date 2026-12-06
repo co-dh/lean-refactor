@@ -150,6 +150,15 @@ private def ancestors : Name → List Name
   | .anonymous => []
   | .str p _ | .num p _ => p :: ancestors p
 
+/-- The namespaces a module declares: its `Lean.namespacesExt` entries.  `namespacesExt` is no longer
+    exported (Lean 4.36), so they are read from the module data, where its entries are plain `Name`s. -/
+private unsafe def importedNamespacesUnsafe (d : ModuleData) : Array Name :=
+  match d.entries.find? (·.1 == `Lean.namespacesExt) with
+  | some (_, es) => unsafeCast es
+  | none => #[]
+
+@[implemented_by importedNamespacesUnsafe] private opaque importedNamespaces (d : ModuleData) : Array Name
+
 /-- What the file NEEDS beyond its declarations' terms, read off the info trees the elaboration left.
     `dep` is per declaration, so a constant named only by `#eval`/`#check`/`#guard` (or a `simp` lemma
     the proof then dropped) is invisible to it, yet the file stops elaborating without its module.
@@ -191,11 +200,13 @@ private def needRows (moduleName : String) (cmd : Elab.Command.State)
     let n := (privateToUserName? n).getD n
     for p in ancestors n do
       if opened.contains p then homes := homes.insert (p, modOf n)
+  let mut imported : NameSet := ∅
   for i in [0:modules.size] do
-    for ns in namespacesExt.getModuleEntries env i do
+    for ns in importedNamespaces env.header.moduleData[i]! do
+      imported := imported.insert ns
       if opened.contains ns then homes := homes.insert (ns, modules[i]!)
-  for ns in namespacesExt.getEntries env do
-    if opened.contains ns then homes := homes.insert (ns, moduleName.toName)
+  for ns in env.getNamespaces.toArray do
+    if opened.contains ns && !imported.contains ns then homes := homes.insert (ns, moduleName.toName)
   return (refs, homes.toArray.map fun (ns, m) => Db.row #[moduleName, toString ns, toString m])
 
 /-- The uses an attribute registration makes, read off the elaborated environment: a `@[csimp]`

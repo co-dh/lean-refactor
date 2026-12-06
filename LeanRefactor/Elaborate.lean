@@ -40,7 +40,7 @@ private partial def hashPairs : Json → Array (String × String)
     segfault in `initialize`, not an error.  A loaded library the trace does not list (an
     `extern_lib`, which lake leaves out of a module's trace) has nothing to compare against. -/
 public def checkLibraries (path : String) (mainModule : Name) (setup : ModuleSetup) : IO Unit := do
-  let loaded := setup.dynlibs ++ setup.plugins
+  let loaded := setup.dynlibs ++ (setup.plugins.map (·.path))
   if loaded.isEmpty then return
   let trace := mainModule.components.foldl (fun p c => p / c.toString) (System.FilePath.mk Db.buildDir)
     |>.addExtension "trace"
@@ -161,7 +161,7 @@ public def headerEnv (path : String) (header : Elab.HeaderSyntax) (messages : Me
       for (kind, run) in elaborateOnly skipRuns do
         Elab.Command.commandElabAttribute.addBuiltin kind (`LeanRefactor.elaborateOnly ++ kind) run
       Elab.processHeader header opts messages inputCtx
-        (plugins := setup.plugins.filter theirs) (mainModule := mainModule)
+        (plugins := setup.plugins.filter (theirs ·.path)) (mainModule := mainModule)
     finally table.set builtins
   return (env, messages, opts)
 
