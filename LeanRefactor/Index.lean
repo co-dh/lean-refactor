@@ -408,16 +408,22 @@ public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
   let cleanup : IO Unit := do
     Db.removeIfPresent workPath
     Db.removeIfPresent (workPath ++ ".wal")
+  let publish : IO Unit := do
+    try
+      Db.exec workPath "checkpoint;"
+      IO.FS.rename workPath dbPath
+      Db.removeIfPresent (workPath ++ ".wal")
+    catch e =>
+      cleanup
+      throw <| IO.userError s!"publish staged index ({workPath} -> {dbPath}) failed: {e}"
   let packages ← nestedPackages repo.root
   warnStaleIndexes repo packages
   let allPkgs : Array (Option System.FilePath) := #[none] ++ packages.map some
   let self := (← IO.appPath).toString
   let mut unbuilt : Array String := #[]
-  let mut reExtracted := 0
-  let mut dropped := 0
   let current ← if full then pure false else Db.schemaCurrent dbPath
+  let mut dirty : Array (Option System.FilePath × Nat × Nat) := #[]
   if current then
-    let mut dirty : Array (Option System.FilePath × Nat × Nat) := #[]
     for me in allPkgs do
       let dir := dirOf repo me
       let label := (me.map toString).getD "."
@@ -433,31 +439,29 @@ public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
     if dirty.isEmpty then
       reportUnbuilt unbuilt strict log
       return (0, 0)
-    cleanup
+  -- Phase 1: create/copy `<db>.new` and ensure schema; any failure discards `<db>.new`.
+  cleanup
+  if current then
     let cpOut ← IO.Process.output { cmd := "cp", args := #["--reflink=auto", dbPath, workPath] }
     unless cpOut.exitCode == 0 do
       cleanup
       throw <| IO.userError s!"stage copy (`cp --reflink=auto {dbPath} {workPath}`) failed (exit {cpOut.exitCode}): {cpOut.stderr}"
-    try
-      _ ← Db.ensureSchema workPath
+  try
+    _ ← Db.ensureSchema workPath
+  catch e =>
+    cleanup
+    throw e
+  -- Phase 2: extract stale modules; on partial failure publish any progress already extracted.
+  let stage : IO (Nat × Nat) := do
+    let mut unbuilt := unbuilt
+    let mut reExtracted := 0
+    let mut dropped := 0
+    if current then
       for (me, n, d) in dirty do
         refreshOne workPath repo self lakeArgs packages me log
         reExtracted := reExtracted + n
         dropped := dropped + d
-      reportUnbuilt unbuilt strict log
-      try Db.exec workPath "checkpoint;"
-      catch e => throw <| IO.userError s!"checkpoint staged index ({workPath}) failed: {e}"
-      try IO.FS.rename workPath dbPath
-      catch e => throw <| IO.userError s!"publish staged index (`rename {workPath} {dbPath}`) failed: {e}"
-      Db.removeIfPresent (workPath ++ ".wal")
-      return (reExtracted, dropped)
-    catch e =>
-      cleanup
-      throw e
-  else
-    cleanup
-    try
-      _ ← Db.ensureSchema workPath
+    else
       for me in allPkgs do
         let dir := dirOf repo me
         let label := (me.map toString).getD "."
@@ -468,16 +472,18 @@ public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
         refreshOne workPath repo self lakeArgs packages me log
         reExtracted := reExtracted + stale.size
         dropped := dropped + removed.size
-      reportUnbuilt unbuilt strict log
-      try Db.exec workPath "checkpoint;"
-      catch e => throw <| IO.userError s!"checkpoint staged index ({workPath}) failed: {e}"
-      try IO.FS.rename workPath dbPath
-      catch e => throw <| IO.userError s!"publish staged index (`rename {workPath} {dbPath}`) failed: {e}"
-      Db.removeIfPresent (workPath ++ ".wal")
-      return (reExtracted, dropped)
-    catch e =>
-      cleanup
-      throw e
+    reportUnbuilt unbuilt strict log
+    return (reExtracted, dropped)
+  match ← stage.toBaseIO with
+  | .ok counts =>
+    publish
+    return counts
+  | .error e =>
+    let hasProgress ← if current then pure true else
+      try (· > 0) <$> Db.queryNat workPath "select count(*) as n from module where ilean_hash != '';" "n"
+      catch pe => cleanup; throw <| IO.userError s!"{e}\n(checking staged index {workPath} failed: {pe})"
+    if hasProgress then publish else cleanup
+    throw e
 
 /-- `lean-refactor index [--full] [-K key=value]…`: `freshen` the repository's one database and print
     one line per refreshed package and a summary.  Returns the process exit code: nonzero when a
