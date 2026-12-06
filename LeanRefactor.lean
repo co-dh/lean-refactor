@@ -2751,14 +2751,51 @@ identifier inside attribute syntax (`@[app_unexpander d]`, `attribute [simp] d`)
 other — each written in the shortest spelling that resolves to `r` in its own scope.  Deleting `d`
 breaks every file still naming it, so the edit is staged per file and checked by one build. -/
 
-/-- `unfold r d` would become `unfold r r`, which Lean rejects; inside an `unfold` that already
-    names the survivor, the use is deleted instead of respelled. -/
-private partial def unfoldsNaming (trees : Array Elab.InfoTree) (survivor : Name) (stx : Syntax) :
-    Array Syntax :=
-  let here := if stx.isOfKind ``Lean.Parser.Tactic.unfold && (identsIn stx).any (fun id =>
-      id.getRange?.any fun r => (commandCtxAt? trees r.start).any fun c =>
-        resolvedAt c c.env id.getId == [survivor]) then #[stx] else #[]
-  here ++ stx.getArgs.flatMap (unfoldsNaming trees survivor)
+/-- The spans to delete from a list of `elems` of which `flagged` ask to unfold the collapsed name:
+    after the collapse every term is already in the survivor's form, so there is nothing left to
+    unfold, and respelling the request would unfold the survivor instead (`min` unfolds to the class
+    method).  A leading run goes with the separator after it, any other element with the one before;
+    when nothing is left, `whole` (the brackets, or the tactic) goes. -/
+private def requestSpans (source : String) (elems : Array Syntax) (flagged : Syntax → Bool)
+    (whole : Option Syntax.Range) : Array (String.Pos.Raw × String.Pos.Raw) := Id.run do
+  unless elems.any flagged do return #[]
+  let kept := elems.filter (!flagged ·)
+  let lead := elems.takeWhile flagged
+  let some k := kept[0]? | return (whole.map fun r => (spacesBefore source r.start, r.stop)).toArray
+  let mut out := #[]
+  if let (some a, some b) := (lead[0]?.bind (·.getRange?), k.getRange?) then out := out.push (a.start, b.start)
+  for i in [lead.size:elems.size] do
+    if let (some e, some p) := (elems[i]?, elems[i - 1]?) then
+      if flagged e then
+        if let (some r, some q) := (e.getRange?, p.getRange?) then out := out.push (q.stop, r.stop)
+  return out
+
+/-- The deletion spans of every unfold request in `stx` that `isOld` (an identifier test) names.
+    Unfold requests are read from the syntax tree by the argument's node kind: a `simpLemma` of
+    `simp`, `simp only`, `simp_all`, `dsimp`, …, a `rwRule` of `rw`/`rewrite`, the identifiers of
+    `unfold` and `delta`. -/
+private partial def unfoldRequests (source : String) (isOld : Syntax → Bool) (stx : Syntax)
+    (parents : List Syntax := []) : Array (String.Pos.Raw × String.Pos.Raw) :=
+  let args := stx.getArgs
+  let here :=
+    if [``Lean.Parser.Tactic.unfold, ``Lean.Parser.Tactic.delta].any stx.isOfKind then
+      requestSpans source stx[1].getArgs isOld stx.getRange?
+    else if args.any (·.isOfKind ``Lean.Parser.Tactic.simpLemma) then
+      requestSpans source (args.filter (!·.isAtom)) (fun e => e.isOfKind ``Lean.Parser.Tactic.simpLemma && isOld e[2])
+        (parents.head?.bind (·.getRange?))
+    else if args.any (·.isOfKind ``Lean.Parser.Tactic.rwRule) then
+      requestSpans source (args.filter (!·.isAtom)) (fun e => e.isOfKind ``Lean.Parser.Tactic.rwRule && isOld e[1])
+        (parents[1]?.bind (·.getRange?))
+    else #[]
+  here ++ args.flatMap (unfoldRequests source isOld · (stx :: parents))
+
+/-- Whether identifier `id`, read in the scope `c`, is the constant `old` or one of its equation
+    lemmas (`old.eq_def`, `old.eq_1`, …), which no longer exist once `old` is deleted. -/
+private def namesOld (c : Elab.CommandContextInfo) (old : Name) (id : Name) : Bool :=
+  resolvedAt c c.env id == [old] ||
+    match id with
+    | .str p s => Meta.isEqnLikeSuffix s && resolvedAt c c.env p == [old]
+    | _ => false
 
 /-- Stage one file of a collapse.  Exit 3 means the file names `declName` nowhere. -/
 private def collapseStage (path stagePath declName replacement : String) (dropCallArg? : Option Nat) :
@@ -2776,14 +2813,17 @@ private def collapseStage (path stagePath declName replacement : String) (dropCa
   if declares then
     let some ((s, e), _) ← okOr s!"{path}: " (declarationSite scan.source scan.commands declName) | return 1
     span? := some (s, e)
-    edits := edits.push { start := s, stop := e, line := (scan.fileMap.toPosition s).line + 1 }
-  let unfolds := scan.commands.flatMap (unfoldsNaming scan.trees (parseName replacement))
+    edits := edits.push { start := s, stop := e, line := (scan.fileMap.toPosition s).line }
+  let isOld (id : Syntax) := id.isIdent && id.getRange?.any fun r => (commandCtxAt? scan.trees r.start).any
+    (namesOld · (parseName declName) id.getId)
+  let drops := scan.commands.flatMap (unfoldRequests scan.source isOld)
+  for (s, e) in drops do edits := edits.push { start := s, stop := e, line := (scan.fileMap.toPosition s).line }
   for edit in uses do
     -- The deleted declaration's own recursive uses go with it.
     if span?.any fun (s, e) => s ≤ edit.start && edit.stop ≤ e then continue
-    let dup := unfolds.any fun u => u.getRange?.any fun r => r.start ≤ edit.start && edit.stop ≤ r.stop
-    edits := edits.push (if dup then { edit with start := spacesBefore scan.source edit.start, replacement := "" }
-      else edit)
+    -- A use inside a deleted unfold request goes with it.
+    if drops.any fun (s, e) => s ≤ edit.start && edit.stop ≤ e then continue
+    edits := edits.push edit
     if let some argIndex := dropCallArg? then
       let site : ReferenceSite := { range := ⟨scan.fileMap.utf8PosToLspPos edit.start,
         scan.fileMap.utf8PosToLspPos edit.stop⟩, parent? := none }
@@ -2795,7 +2835,7 @@ private def collapseStage (path stagePath declName replacement : String) (dropCa
   if deferred != 0 then IO.eprintln s!"{path}: refusing {deferred} overlapping collapse edit(s)"; return 1
   reportEdits path scan.source (selected.filter fun e => span?.all fun (s, _) => e.start != s)
   if let some (s, _) := span? then
-    IO.println s!"{path}:{(scan.fileMap.toPosition s).line + 1}: delete `{declName}`"
+    IO.println s!"{path}:{(scan.fileMap.toPosition s).line}: delete `{declName}`"
   IO.FS.writeFile stagePath (applyEdits scan.source selected)
   return 0
 
