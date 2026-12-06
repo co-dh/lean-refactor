@@ -2771,6 +2771,13 @@ identifier inside attribute syntax (`@[app_unexpander d]`, `attribute [simp] d`)
 other — each written in the shortest spelling that resolves to `r` in its own scope.  Deleting `d`
 breaks every file still naming it, so the edit is staged per file and checked by one build. -/
 
+/-- Whether an unfold request `unfold d` / `simp [d]` is read through `d`'s reducibility, which only
+    an `abbrev` or `@[reducible] def` has: there the survivor already stands in every term, and the
+    request unfolded nothing the survivor does not show.  Any other declaration (a `def`, a theorem
+    used as a rewrite rule) is a step the proof takes, so the request names the survivor instead. -/
+private def unfoldsAway (env : Environment) (old : Name) : Bool :=
+  (env.find? old).any (·.isDefinition) && getReducibilityStatusCore env old == .reducible
+
 /-- The spans to delete from a list of `elems` of which `flagged` ask to unfold the collapsed name:
     after the collapse every term is already in the survivor's form, so there is nothing left to
     unfold, and respelling the request would unfold the survivor instead (`min` unfolds to the class
@@ -2790,10 +2797,17 @@ private def requestSpans (source : String) (elems : Array Syntax) (flagged : Syn
         if let (some r, some q) := (e.getRange?, p.getRange?) then out := out.push (q.stop, r.stop)
   return out
 
+/-- Whether tactic `t` is the `only` form (`simp only [..]`, `dsimp only`, `simp_all only`), whose
+    empty list leaves a tactic that rewrites nothing. -/
+private def isOnly (t : Syntax) : Bool :=
+  t.getArgs.any fun a => (a.isAtom && a.getAtomVal == "only") ||
+    a.getArgs.any fun b => b.isAtom && b.getAtomVal == "only"
+
 /-- The deletion spans of every unfold request in `stx` that `isOld` (an identifier test) names.
     Unfold requests are read from the syntax tree by the argument's node kind: a `simpLemma` of
     `simp`, `simp only`, `simp_all`, `dsimp`, …, a `rwRule` of `rw`/`rewrite`, the identifiers of
-    `unfold` and `delta`. -/
+    `unfold` and `delta`.  A list left empty goes whole: the tactic itself for an `only` form, which
+    with no lemma makes no progress, else the brackets. -/
 private partial def unfoldRequests (source : String) (isOld : Syntax → Bool) (stx : Syntax)
     (parents : List Syntax := []) : Array (String.Pos.Raw × String.Pos.Raw) :=
   let args := stx.getArgs
@@ -2802,23 +2816,37 @@ private partial def unfoldRequests (source : String) (isOld : Syntax → Bool) (
       requestSpans source stx[1].getArgs isOld stx.getRange?
     else if args.any (·.isOfKind ``Lean.Parser.Tactic.simpLemma) then
       requestSpans source (args.filter (!·.isAtom)) (fun e => e.isOfKind ``Lean.Parser.Tactic.simpLemma && isOld e[2])
-        (parents.head?.bind (·.getRange?))
+        ((if parents[1]?.any isOnly then parents[1]? else parents.head?).bind (·.getRange?))
     else if args.any (·.isOfKind ``Lean.Parser.Tactic.rwRule) then
       requestSpans source (args.filter (!·.isAtom)) (fun e => e.isOfKind ``Lean.Parser.Tactic.rwRule && isOld e[1])
         (parents[1]?.bind (·.getRange?))
     else #[]
   here ++ args.flatMap (unfoldRequests source isOld · (stx :: parents))
 
+/-- The equation-lemma suffix of `id` (`old.eq_def` ↦ `eq_def`) when its prefix resolves to `old` in the scope `c`. -/
+private def eqnSuffix? (c : Elab.CommandContextInfo) (old : Name) : Name → Option String
+  | .str p s => if Meta.isEqnLikeSuffix s && resolvedAt c c.env p == [old] then some s else none
+  | _ => none
+
 /-- Whether identifier `id`, read in the scope `c`, is the constant `old` or one of its equation
     lemmas (`old.eq_def`, `old.eq_1`, …), which no longer exist once `old` is deleted. -/
 private def namesOld (c : Elab.CommandContextInfo) (old : Name) (id : Name) : Bool :=
-  resolvedAt c c.env id == [old] ||
-    match id with
-    | .str p s => Meta.isEqnLikeSuffix s && resolvedAt c c.env p == [old]
-    | _ => false
+  resolvedAt c c.env id == [old] || (eqnSuffix? c old id).isSome
+
+/-- The edit that respells the `old` of an equation lemma `old.eq_def` in a request that is kept:
+    the identifier's prefix as `spellingFor` writes the survivor there, so the lemma is the
+    survivor's.  `renameEdits` sees only the constant's own sites, not its equation lemmas. -/
+private def eqnEdit (scan : ScannedFile) (old new : Name) (id : Syntax) : Except String (Option Edit) := do
+  let some r := id.getRange? | return none
+  let some c := commandCtxAt? scan.trees r.start | return none
+  let some suffix := eqnSuffix? c old id.getId | return none
+  let stop : String.Pos.Raw := ⟨r.stop.byteIdx - suffix.utf8ByteSize - 1⟩
+  let text := String.Pos.Raw.extract scan.source r.start stop
+  let replacement ← spellingFor scan.trees r.start old new text (survivor := true) (isToken := scan.isToken)
+  return some { start := r.start, stop, line := (scan.fileMap.toPosition r.start).line, replacement }
 
 /-- Stage one file of a collapse.  Exit 3 means the file names `declName` nowhere. -/
-private def collapseStage (path stagePath declName replacement : String) (dropCallArg? : Option Nat) :
+private def collapseStage (path stagePath declName replacement : String) (away : Bool) (dropCallArg? : Option Nat) :
     IO UInt32 := do
   let some moduleName ← okOr "" (← moduleNameOf? path) | return 2
   let scan ← match ← scanFileFor path moduleName #[(parseName declName, parseName replacement)] with
@@ -2835,9 +2863,17 @@ private def collapseStage (path stagePath declName replacement : String) (dropCa
     let some ((s, e), _) ← okOr s!"{path}: " (declarationSite scan.source scan.commands declName) | return 1
     span? := some (s, e)
     edits := edits.push { start := s, stop := e, line := (scan.fileMap.toPosition s).line }
+  -- What `declName` is (`declUnfoldsAway`, read once by the parent) decides whether the
+  -- request goes or names the survivor: the `uses` edits respell it, `eqnEdit` its equation lemmas.
+  let old := parseName declName
   let isOld (id : Syntax) := id.isIdent && id.getRange?.any fun r => (commandCtxAt? scan.trees r.start).any
-    (namesOld · (parseName declName) id.getId)
+    fun c => away && namesOld c old id.getId
   let drops := scan.commands.flatMap (unfoldRequests scan.source isOld)
+  for id in scan.commands.flatMap identsIn do
+    let inside := (drops ++ span?.toArray).any fun (s, e) => id.getRange?.any fun r => s ≤ r.start && r.stop ≤ e
+    unless inside do
+      let some edit? ← okOr s!"{path}: " (eqnEdit scan old (parseName replacement) id) | return 1
+      if let some edit := edit? then edits := edits.push edit
   for (s, e) in drops do edits := edits.push { start := s, stop := e, line := (scan.fileMap.toPosition s).line }
   for edit in uses do
     -- The deleted declaration's own recursive uses go with it.
@@ -2860,14 +2896,27 @@ private def collapseStage (path stagePath declName replacement : String) (dropCa
   IO.FS.writeFile stagePath (applyEdits scan.source selected)
   return 0
 
+/-- Whether `declName`'s unfold requests go (`unfoldsAway`), read from the environment its declaring
+    module leaves: the index's scope environment holds names only, not kinds or reducibility.  A name
+    no module declares has no request that resolves to it, so the answer is moot there. -/
+private def declUnfoldsAway (dbPath declName : String) : IO Bool := do
+  let some (m, _) := (← Query.declaringModules dbPath declName)[0]? | return false
+  initSearchPath (← findSysroot) (← targetSearchPath)
+  return unfoldsAway (← importModules #[{ module := parseName m }] {}) (parseName declName)
+
 private def collapseGlob (pattern declName replacement : String) (dropCallArg? : Option Nat)
     (apply : Bool) : IO UInt32 := do
-  let dbPath? ← refreshedIndex?
+  -- `d` is deleted: a module edited since its build is read through an elaboration that lacks the
+  -- edit, so the collapse stops (the index has said which module and the `lake build` that fixes it).
+  let some dbPath ← refreshedIndex? (strict := true)
+    | IO.eprintln "collapse stopped: it needs the index of a fully built repository; build it with `lake build` and rerun"
+      return 1
+  let away := if ← declUnfoldsAway dbPath declName then "away" else "names"
   let status ← stagedGlob pattern s!"collapsed `{declName}` into `{replacement}`"
-    (fun path stage => spawnSelf (#["collapse-stage", path, stage, declName, replacement] ++
+    (fun path stage => spawnSelf (#["collapse-stage", path, stage, declName, replacement, away] ++
       (dropCallArg?.map (#[toString ·])).getD #[])) apply
-    (selection? := some (← useSelection dbPath? pattern #[declName]))
-  if let some dbPath := dbPath? then warnSilentDependents dbPath declName
+    (selection? := some (← useSelection (some dbPath) pattern #[declName]))
+  warnSilentDependents dbPath declName
   return status
 
 /-- The command tree of a file the index cannot answer for, from a `syntax-rows` child — the same
@@ -5935,12 +5984,12 @@ def main (args : List String) : IO UInt32 := do
       match parseRenames rest with
       | .error message => IO.eprintln message; return 2
       | .ok renames => return ← renameReferences path moduleName renames apply inPattern?
-  | ["collapse-stage", path, stagePath, declName, replacement] =>
-      return ← collapseStage path stagePath declName replacement none
-  | ["collapse-stage", path, stagePath, declName, replacement, argIndex] =>
+  | ["collapse-stage", path, stagePath, declName, replacement, away] =>
+      return ← collapseStage path stagePath declName replacement (away == "away") none
+  | ["collapse-stage", path, stagePath, declName, replacement, away, argIndex] =>
       let some n := argIndex.toNat?
         | IO.eprintln s!"collapse-stage: `{argIndex}` is not an argument index"; return 2
-      return ← collapseStage path stagePath declName replacement (some n)
+      return ← collapseStage path stagePath declName replacement (away == "away") (some n)
   | "rename-decl-stage" :: path :: stagePath :: pairs =>
       match parseRenames pairs with
       | .error message => IO.eprintln message; return 2
