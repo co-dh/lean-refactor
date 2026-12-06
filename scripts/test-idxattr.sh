@@ -18,8 +18,9 @@ cp -r "$root/scripts/fixtures/idxattr"/. "$work"/
 cd "$work"
 "$root/scripts/cap" lake build -q Fix
 "$root/scripts/lean-refactor" index --full >/dev/null
-db=.lake/build/refactor-index.db
-q() { sqlite3 -readonly "$db" "$1"; }
+db=.lake/build/refactor-index.duckdb
+duckdb="${LEAN_REFACTOR_DUCKDB:-duckdb}"
+q() { "$duckdb" -no-agent -readonly -noheader -list "$db" -c "$1"; }
 
 fail=0
 check() {
