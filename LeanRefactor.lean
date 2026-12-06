@@ -2898,10 +2898,10 @@ private def collapseStage (path stagePath declName replacement : String) (away :
   return 0
 
 /-- Whether `declName`'s unfold requests go (`unfoldsAway`), read from the environment its declaring
-    module leaves: the index's scope environment holds names only, not kinds or reducibility. -/
+    module leaves: the index's scope environment holds names only, not kinds or reducibility.  A name
+    no module declares has no request that resolves to it, so the answer is moot there. -/
 private def declUnfoldsAway (dbPath declName : String) : IO Bool := do
-  let some (m, _) := (← Query.declaringModules dbPath declName)[0]?
-    | throw <| IO.userError s!"collapse: `{declName}` is declared in no module of the index"
+  let some (m, _) := (← Query.declaringModules dbPath declName)[0]? | return false
   initSearchPath (← findSysroot) (← targetSearchPath)
   return unfoldsAway (← importModules #[{ module := parseName m }] {}) (parseName declName)
 
