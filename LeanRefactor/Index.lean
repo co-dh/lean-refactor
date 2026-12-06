@@ -280,20 +280,6 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
   -- `lake exe`: the parent is by construction the up-to-date build.  A child that dies leaves its
   -- module without hashes, so the next refresh retries it, and the refresh throws naming it.
   let self := (← IO.appPath).toString
-  let outputs ← mapFilesParallel (← scanJobs) (stale.map (·.source)) fun path =>
-    tryCatch (IO.Process.output { cmd := self, args := #["syntax-rows", path] }) fun e =>
-      throw <| IO.userError s!"{path}: cannot spawn the `syntax-rows` child: {e}"
-  let mut groups : Array (Array String) := Array.replicate Db.childGroupCount #[]
-  let mut failed : Array (String × String) := #[]
-  for (m, output) in stale.zip outputs do
-    unless output.stderr.isEmpty do IO.eprint output.stderr
-    let parsed ← if output.exitCode == 0 then pure (Db.childGroups output.stdout)
-      else Except.error <$> childCause output
-    match parsed with
-    | .ok gs => groups := (groups.zip gs).map fun (a, b) => a ++ b
-    | .error cause => failed := failed.push (m.name, cause)
-  let syntaxRows := groups[0]!
-  let stmtRows := groups[1]!
   Db.importRows dbPath "decl_range" declRanges
   Db.importRows dbPath "use_site" useSites
   Db.importRows dbPath "decl_info" oleanRows.declInfos
@@ -306,13 +292,32 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
   -- re-inserted must get a fresh id, or the untouched modules' syntax nodes point at the wrong one.
   let firstId ← (· + 1) <$> Db.queryNat dbPath "select coalesce(max(id), 0) as m from module;" "m"
   Db.importRows dbPath "module" (stale.mapIdx fun i m => Db.row #[toString (firstId + i), m.name, (me.map (· / m.source |>.toString)).getD m.source, "", ""])
-  Db.importRows dbPath "syntax_node_in" syntaxRows
-  Db.importRows dbPath "decl_stmt_in" stmtRows
-  Db.importRows dbPath "src_ref" groups[2]!
-  Db.importRows dbPath "open_ns" groups[3]!
-  Db.importRows dbPath "use_attr" groups[4]!
-  internStagedNodes dbPath
-  attachStatements dbPath
+  -- The children's rows are staged BATCH by batch, never all held at once: a child prints about 2 KB per
+  -- source line (measured on 30 Mathlib modules), so the whole of Mathlib would be gigabytes of text in
+  -- this process.  A batch is `scanJobs * 8` modules; `decl_range`/`decl_info` and the `module` rows are
+  -- already in, which `internStagedNodes` and `attachStatements` join against, once per batch.
+  let mut failed : Array (String × String) := #[]
+  let size := (← scanJobs) * 8
+  for i in [0:(stale.size + size - 1) / size] do
+    let batch := stale.extract (i * size) ((i + 1) * size)
+    let outputs ← mapFilesParallel (← scanJobs) (batch.map (·.source)) fun path =>
+      tryCatch (IO.Process.output { cmd := self, args := #["syntax-rows", path] }) fun e =>
+        throw <| IO.userError s!"{path}: cannot spawn the `syntax-rows` child: {e}"
+    let mut groups : Array (Array String) := Array.replicate Db.childGroupCount #[]
+    for (m, output) in batch.zip outputs do
+      unless output.stderr.isEmpty do IO.eprint output.stderr
+      let parsed ← if output.exitCode == 0 then pure (Db.childGroups output.stdout)
+        else Except.error <$> childCause output
+      match parsed with
+      | .ok gs => groups := (groups.zip gs).map fun (a, b) => a ++ b
+      | .error cause => failed := failed.push (m.name, cause)
+    Db.importRows dbPath "syntax_node_in" groups[0]!
+    Db.importRows dbPath "decl_stmt_in" groups[1]!
+    Db.importRows dbPath "src_ref" groups[2]!
+    Db.importRows dbPath "open_ns" groups[3]!
+    Db.importRows dbPath "use_attr" groups[4]!
+    internStagedNodes dbPath
+    attachStatements dbPath
   let failedNames := failed.foldl (fun (s : Std.HashSet String) (n, _) => s.insert n) ∅
   recordHashes dbPath (stale.filter (!failedNames.contains ·.name))
   unless failed.isEmpty do
