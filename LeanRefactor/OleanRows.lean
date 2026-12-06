@@ -271,7 +271,7 @@ public def ofModules (modules : Array Name) (buildDir : String := Db.buildDir) :
       -- position afterwards, and `.import` needs the record as wide as the table meanwhile.
       let (skel, skelSize) := match skeletonKey ci with
         | some (h, n) => (toString (h &&& 0x7fffffffffffffff), toString n)
-        | none => ("", "0")
+        | none => (Db.nullCell, "0")
       declInfos := declInfos.push (String.intercalate Db.fieldSep
         [name, toString userName, toString mod, kind,
          if generatedName userName then "1" else "0", "",
