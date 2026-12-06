@@ -35,14 +35,14 @@ public def importsBuilt (paths : Array String) : IO Unit := do
     if log.hasErrors then
       throw <| IO.userError s!"{p}: the import header does not parse:\n\
         {"\n".intercalate (← log.toList.mapM (·.toString))}"
-    mods := mods ++ (← lakeTargets is.toArray)
-  let mods := mods.toList.eraseDups.map toString
-  if mods.isEmpty then return
-  let out ← IO.Process.output { cmd := "lake", args := #["build", "--no-build"] ++ mods.toArray }
+    mods := mods ++ (← lakeTargets is)
+  let names := mods.toList.eraseDups.map toString
+  if names.isEmpty then return
+  let out ← IO.Process.output { cmd := "lake", args := #["build", "--no-build"] ++ names.toArray }
   unless out.exitCode == 0 do
     throw <| IO.userError s!"{", ".intercalate paths.toList}: imports that are not up to date \
       (lake names them):\n{out.stdout}{out.stderr}stopped before reading them; build them first: \
-      `lake build {" ".intercalate mods}`"
+      `lake build {" ".intercalate names}`"
 
 /-- Where the parent keeps the setups it ran `lake setup-file` for (`withSetups`), and the variable
     that hands that directory to the children: set, even empty, it marks a child, which never runs lake. -/
@@ -164,7 +164,8 @@ public def setupOf (path : String) (mainModule : Name) (refresh := false) : IO M
 public def withSetups {α : Type} (paths : Array String) (k : IO α) : IO α := do
   let outer ← preparedSetups.get
   let missing ← paths.filterM fun p => match moduleNameOfPath p with
-    | .ok m => return !(← (setupFile m.toName).pathExists) && !(← outer.anyM (preparedFile · p |>.pathExists))
+    | .ok m => return !(← (setupFile m.toName).pathExists) &&
+        !(← match outer with | some d => (preparedFile d p).pathExists | none => pure false)
     | .error _ => pure false
   if missing.isEmpty then return ← k
   importsBuilt missing

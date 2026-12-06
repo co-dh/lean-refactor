@@ -1660,7 +1660,7 @@ private def forkPerFile (pattern : String) (childArgs : String → Array String)
     | none => selectedFiles pattern mentioning
   if selected.isEmpty then return 1
   withSetups selected do
-    let before ← if apply then selected.mapM fun p => return (p, ← IO.FS.readFile p) else pure #[]
+    let before ← if apply then selected.mapM fun (p : String) => return (p, ← IO.FS.readFile p) else pure #[]
     let status ← reportOutputs (← mapFilesParallel (← scanJobs) selected fun path => spawnSelf (childArgs path))
     return max status (← buildChanged before)
 
@@ -2525,7 +2525,7 @@ private def renameGlob (dbPath? : Option String) (pattern : String) (renames : A
     (apply : Bool) (inPattern? : Option Bool := none) : IO UInt32 := do
   let selected ← useSelection dbPath? pattern (renames.map (·.declName))
   if selected.isEmpty then return 1
-  let status ← forkPerFile pattern (selection? := some selected) apply fun path =>
+  let status ← forkPerFile pattern (selection? := some selected) (apply := apply) fun path =>
     #["rename-file", path] ++ renameArgs renames ++ (if apply then #["--apply"] else #[]) ++
       (match inPattern? with | some true => #["--patterns-only"] | some false => #["--terms-only"] | none => #[])
   if let some dbPath := dbPath? then
