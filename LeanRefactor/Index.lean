@@ -349,6 +349,13 @@ private def dirOf (repo : Db.Repo) : Option System.FilePath → System.FilePath
   | some p => repo.root / p
   | none => repo.root
 
+/-- Whether lake, run in package `dir`, would build none of `modules` (`lake build --no-build` exits 0):
+    its `depHash` check, which also covers artefacts downloaded by `lake exe cache get`, whose
+    `.trace` has no `inputs`.  Any other outcome (an edited module, an unknown target) is `false`. -/
+private def lakeUpToDate (dir : System.FilePath) (modules : Array String) : IO Bool := do
+  let out ← IO.Process.output { cmd := "lake", args := #["build", "--no-build"] ++ modules, cwd := some dir }
+  return out.exitCode == 0
+
 /-- Bring the repository's one database up to date with the build of EVERY package, whichever one
     this process runs in: a query reads every package's rows, so refreshing only the current one let
     the nested package's rows go hours stale behind builds that never ran `index`.
@@ -386,7 +393,10 @@ public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
           {stored.size} indexed module(s) can be checked; build it with `lake -d {dir} build`"
       continue
     let (scanned, stale, removed, _) ← compare dbPath dir packages me
-    let old ← scanned.filterM fun m => return !(← built dir m.name m.source)
+    let mut old ← scanned.filterM fun m => return !(← built dir m.name m.source)
+    -- A trace the cache restored holds no source hash to compare, so the modules the trace check
+    -- fails are put to lake itself, which owns the truth (`depHash`): all up to date, none is old.
+    if !old.isEmpty && (← lakeUpToDate dir (old.map (·.name))) then old := #[]
     unless old.isEmpty do
       let names := " ".intercalate (old.map (·.name)).toList
       -- The second fix is for a module no target builds any more: its artefacts are left from a
