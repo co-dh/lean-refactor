@@ -280,6 +280,23 @@ private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
     | _, _ => return none
   | _ => return none
 
+/-- Bound concurrent DuckDB CLI clients to 4 per database: each CLI spawns ~120 threads on startup,
+    so 20 simultaneous readers would otherwise exhaust container `pids.max` (2048). -/
+private def withClientSlot (dbPath : String) (act : IO α) : IO α := do
+  let nSlots : Nat := 4
+  let start := (← IO.Process.getPID).toNat % nSlots
+  let openSlot (i : Nat) : IO IO.FS.Handle := do
+    let p : System.FilePath := s!"{dbPath}.client.{i}"
+    let _ ← IO.FS.Handle.mk p .append
+    IO.FS.Handle.mk p .readWrite
+  for k in [0:nSlots] do
+    let h ← openSlot ((start + k) % nSlots)
+    if ← h.tryLock then
+      return ← try act finally h.unlock
+  let h ← openSlot start
+  h.lock
+  try act finally h.unlock
+
 private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String) :
     IO (UInt32 × String × String × String) := do
   let bin ← duckdbBin
@@ -288,7 +305,7 @@ private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String
   writeSecretFile tmp qsql
   try
     let args := #["-no-agent", "-json", "-f", tmp]
-    let out ← IO.Process.output { cmd := bin, args }
+    let out ← withClientSlot dbPath (IO.Process.output { cmd := bin, args })
     return (out.exitCode, out.stdout, out.stderr, s!"{bin} {" ".intercalate args.toList}")
   finally
     removeIfPresent tmp
@@ -339,7 +356,7 @@ public def ensureServer (dbPath : String) : IO ServerInfo := do
     removeIfPresent uriFile
     removeIfPresent errLog
     writeSecretFile initSql
-      s!"LOAD httpfs;\nLOAD quack;\nCOPY (SELECT listen_uri FROM quack_serve('quack:localhost:0', token = '{escaped token}')) TO '{escaped uriFile}' (HEADER false);\n"
+      s!"SET threads = 4;\nSET async_threads = 4;\nLOAD httpfs;\nLOAD quack;\nCOPY (SELECT listen_uri FROM quack_serve('quack:localhost:0', token = '{escaped token}')) TO '{escaped uriFile}' (HEADER false);\n"
     let mkOut ← IO.Process.output { cmd := "mkfifo", args := #["-m", "600", fifo] }
     unless mkOut.exitCode == 0 do
       removeIfPresent initSql
@@ -407,6 +424,8 @@ public def stopServer (dbPath : String) : IO Unit := do
         killPid info.pid
     removeIfPresent (quackPath dbPath)
     removeIfPresent (dbPath ++ ".quack.err")
+    for k in [0:4] do
+      removeIfPresent s!"{dbPath}.client.{k}"
 
 private def isConnOrAuthErr (stderr : String) : Bool :=
   hasSubstr stderr "Could not connect to server" ||
@@ -425,11 +444,11 @@ private def runClient (dbPath : String) (info : ServerInfo) (extraArgs : Array S
     let args := #["-no-agent"] ++ extraArgs ++ #["-f", tmp]
     let rec go : Nat → IO String
       | 0 => do
-        let out ← IO.Process.output { cmd := bin, args }
+        let out ← withClientSlot dbPath (IO.Process.output { cmd := bin, args })
         if out.exitCode == 0 then return out.stdout
         throw <| IO.userError s!"{bin} {" ".intercalate args.toList} failed (exit {out.exitCode}): {out.stderr}"
       | n + 1 => do
-        let out ← IO.Process.output { cmd := bin, args }
+        let out ← withClientSlot dbPath (IO.Process.output { cmd := bin, args })
         if out.exitCode == 0 then return out.stdout
         if isTransientQuackErr out.stderr then
           IO.sleep (UInt32.ofNat (50 * (5 - n) + (pid.toNat % 37)))
