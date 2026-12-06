@@ -259,38 +259,73 @@ private def hasSubstr (s sub : String) : Bool :=
 private inductive DuckErrKind | transient | connOrAuth | openDb | metaUnreadable
   deriving BEq
 
-/-- DuckDB stderr substrings observed on DuckDB v2.0.1 (Cyanoptera) 8d78114e90 (stderr is DuckDB's
-    only error channel). -/
-private def duckdbStderrPatterns : List (DuckErrKind × String) := [
-  (.transient,      "Resource temporarily unavailable"),
-  (.transient,      "Server returned nothing"),
-  (.connOrAuth,     "Could not connect to server"),
-  (.connOrAuth,     "Connection refused"),
-  (.connOrAuth,     "Authentication failed"),
-  (.connOrAuth,     "Invalid token"),
-  (.connOrAuth,     "Unauthorized"),
-  (.openDb,         "not a valid DuckDB database file"),
-  (.openDb,         "Could not read enough bytes from file"),
-  (.openDb,         "Corrupt database file"),
-  (.openDb,         "Data Corruption Error"),
-  (.openDb,         "Trying to read a database file with storage version number"),
-  (.openDb,         "Invalid storage version"),
-  (.openDb,         "sqlite_scanner"),
-  (.metaUnreadable, "Binder Error"),
-  (.metaUnreadable, "Catalog Error"),
-  (.metaUnreadable, "Conversion Error"),
-  (.metaUnreadable, "Corrupt database file"),
-  (.metaUnreadable, "Data Corruption Error"),
-  (.metaUnreadable, "Could not read enough bytes from file")
+private structure DuckError where
+  exceptionType    : String
+  exceptionMessage : String
+  errorSubtype     : Option String := none
+
+private def parseDuckError (stderr : String) : Option DuckError :=
+  (stderr.splitOn "\n").findSome? fun line =>
+    let s := line.trimAscii.toString
+    if !s.startsWith "{" then none
+    else match Json.parse s with
+      | .ok j =>
+        match j.getObjValAs? String "exception_type", j.getObjValAs? String "exception_message" with
+        | .ok t, .ok m =>
+          some { exceptionType := t, exceptionMessage := m,
+                 errorSubtype := (j.getObjValAs? String "error_subtype").toOption }
+        | _, _ => none
+      | .error _ => none
+
+private def formatDuckStderr (stderr : String) : String :=
+  match parseDuckError stderr with
+  | some e =>
+    let sub := e.errorSubtype.map (s!" [{·}]") |>.getD ""
+    s!"{e.exceptionType} Error{sub}: {e.exceptionMessage}"
+  | none =>
+    let lines := (stderr.splitOn "\n").filter fun l =>
+      !l.trimAscii.toString.startsWith "duckdb agent mode on (-agent)"
+    (String.intercalate "\n" lines).trimAscii.toString
+
+/-- `exception_message` substrings matched only where `exception_type`/`error_subtype` alone cannot
+    distinguish the cause (observed on DuckDB v2.0.1 (Cyanoptera) 8d78114e90). -/
+private def duckMsgPatterns : List (DuckErrKind × String) := [
+  (.transient,  "Resource temporarily unavailable"),
+  (.transient,  "Server returned nothing"),
+  (.connOrAuth, "Could not connect to server"),
+  (.connOrAuth, "Connection refused"),
+  (.connOrAuth, "Authentication failed"),
+  (.connOrAuth, "Invalid token"),
+  (.connOrAuth, "Unauthorized"),
+  (.openDb,     "not a valid DuckDB database file"),
+  (.openDb,     "Could not read enough bytes from file"),
+  (.openDb,     "Trying to read a database file with storage version number"),
+  (.openDb,     "Invalid storage version"),
+  (.openDb,     "sqlite_scanner")
 ]
 
-private def hasDuckErr (kind : DuckErrKind) (stderr : String) : Bool :=
-  duckdbStderrPatterns.any fun (k, sub) => k == kind && hasSubstr stderr sub
+private def msgMatches (kind : DuckErrKind) (msg : String) : Bool :=
+  duckMsgPatterns.any fun (k, sub) => k == kind && hasSubstr msg sub
 
-private def isTransientQuackErr (stderr : String) : Bool := hasDuckErr .transient stderr
-private def isConnOrAuthErr     (stderr : String) : Bool := hasDuckErr .connOrAuth stderr
-private def isOpenDbErr         (stderr : String) : Bool := hasDuckErr .openDb stderr
-private def isMetaUnreadableErr (stderr : String) : Bool := hasDuckErr .metaUnreadable stderr
+private def classifyDuckError (kind : DuckErrKind) (e : DuckError) : Bool :=
+  match kind with
+  | .openDb =>
+    e.exceptionType == "Data Corruption" ||
+    ((e.exceptionType == "IO" || e.exceptionType == "Serialization" || e.exceptionType == "Invalid") &&
+      msgMatches .openDb e.exceptionMessage)
+  | .metaUnreadable =>
+    e.exceptionType == "Data Corruption" ||
+    e.exceptionType == "Binder" ||
+    e.exceptionType == "Catalog" ||
+    e.exceptionType == "Conversion" ||
+    (e.exceptionType == "IO" && msgMatches .openDb e.exceptionMessage)
+  | .connOrAuth =>
+    (e.exceptionType == "IO" || e.exceptionType == "Invalid Input" || e.exceptionType == "HTTP") &&
+      msgMatches .connOrAuth e.exceptionMessage
+  | .transient =>
+    (e.exceptionType == "TransactionContext" || e.exceptionType == "Invalid" ||
+     e.exceptionType == "IO" || e.exceptionType == "HTTP") &&
+      msgMatches .transient e.exceptionMessage
 
 private def oneLine (s : String) : String :=
   String.intercalate " " ((s.splitOn "\n").map (·.trimAscii.toString) |>.filter (!·.isEmpty))
@@ -396,7 +431,8 @@ private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String
     (timeoutSecs? : Option Nat := none) : IO (UInt32 × String × String × String) := do
   let bin ← duckdbBin
   let tmp := s!"{dbPath}.{← IO.Process.getPID}.qq.sql.tmp"
-  let qsql := s!"LOAD httpfs;\nLOAD quack;\nFROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');\n"
+  -- `-no-agent` + `SET errors_as_json = true`: `-agent` double-executes Quack RPCs in DuckDB v2.0.1.
+  let qsql := s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nFROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');\n"
   writeSecretFile tmp qsql
   try
     let duckArgs := #["-no-agent", "-json", "-f", tmp]
@@ -411,7 +447,7 @@ private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String
 private def pingServer (dbPath : String) (info : ServerInfo) (timeoutSecs : Nat := 2) : IO Bool := do
   let (rc, _, err, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok" (some timeoutSecs)
   if rc == 0 then return true
-  if isTransientQuackErr err then
+  if (parseDuckError err).any (classifyDuckError .transient) then
     IO.sleep 50
     let (rc2, _, _, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok" (some timeoutSecs)
     return rc2 == 0
@@ -452,15 +488,15 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
        fd=${f##*/}\n\
        if [ \"$fd\" -gt 2 ] 2>/dev/null; then eval \"exec ${fd}>&-\" 2>/dev/null || true; fi\n\
      done\n\
-     exec \"$1\" -no-agent -init \"$2\" \"$3\" <>\"$4\" >/dev/null 2>\"$5\"\n\
+     exec \"$1\" -agent -json -init \"$2\" \"$3\" <>\"$4\" >/dev/null 2>\"$5\"\n\
      ' _ \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" >/dev/null 2>&1 </dev/null &\n\
      echo $!"
   let srvPid ← try
     let spOut ← IO.Process.output { cmd := "bash", args := #["-c", spawnScript, "_", bin, initSql, dbPath, fifo, errLog] }
     unless spOut.exitCode == 0 do
-      throw <| IO.userError s!"spawning {bin} -no-agent {dbPath} failed (exit {spOut.exitCode}): {spOut.stderr}"
+      throw <| IO.userError s!"spawning {bin} -agent -json {dbPath} failed (exit {spOut.exitCode}): {spOut.stderr}"
     let some p := spOut.stdout.trimAscii.toString.toNat?
-      | throw <| IO.userError s!"spawning {bin} -no-agent {dbPath} returned invalid PID: {spOut.stdout}"
+      | throw <| IO.userError s!"spawning {bin} -agent -json {dbPath} returned invalid PID: {spOut.stdout}"
     pure (UInt32.ofNat p)
   catch e =>
     removeIfPresent fifo
@@ -486,7 +522,7 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
       IO.sleep 50
     killPid srvPid
     let errText ← readIfPresent errLog
-    throw <| IO.userError s!"{bin} -no-agent {dbPath} timed out waiting for Quack server: {errText}"
+    throw <| IO.userError s!"{bin} -agent -json {dbPath} timed out waiting for Quack server: {formatDuckStderr errText}"
   finally
     removeIfPresent fifo
     removeIfPresent initSql
@@ -518,16 +554,17 @@ public def ensureServer (dbPath : String) : IO ServerInfo := do
     match ← startServerOnce dbPath with
     | .ok info => return info
     | .error errText =>
-      if existed && isOpenDbErr errText then
+      let derr? := parseDuckError errText
+      if existed && derr?.any (classifyDuckError .openDb) then
         removeDbFiles dbPath
         removeIfPresent (quackPath dbPath)
         removeIfPresent (dbPath ++ ".quack.err")
-        IO.eprintln s!"{dbPath}: unopenable DuckDB file ({oneLine errText}); deleted {dbPath} and {dbPath}.wal, recreating"
+        IO.eprintln s!"{dbPath}: unopenable DuckDB file ({oneLine (formatDuckStderr errText)}); deleted {dbPath} and {dbPath}.wal, recreating"
         match ← startServerOnce dbPath with
         | .ok info => return info
-        | .error err2 => throw <| IO.userError s!"{bin} -no-agent {dbPath} exited while starting Quack server: {err2}"
+        | .error err2 => throw <| IO.userError s!"{bin} -agent -json {dbPath} exited while starting Quack server: {formatDuckStderr err2}"
       else
-        throw <| IO.userError s!"{bin} -no-agent {dbPath} exited while starting Quack server: {errText}"
+        throw <| IO.userError s!"{bin} -agent -json {dbPath} exited while starting Quack server: {formatDuckStderr errText}"
 
 /-- Retry `CHECKPOINT` briefly with backoff; warn rather than throw so committed data and `stopServer` proceed. -/
 private def checkpointWithInfo (dbPath : String) (info : ServerInfo) : IO Unit := do
@@ -540,7 +577,7 @@ private def checkpointWithInfo (dbPath : String) (info : ServerInfo) : IO Unit :
     if rc == 0 then return
     lastRc := rc; lastErr := err; lastCmd := cmd
     if let some ms := delays[i]? then IO.sleep ms
-  IO.eprintln s!"warning: {lastCmd} (CHECKPOINT) failed (exit {lastRc}): {lastErr.trimAscii}; data is committed and a later checkpoint will flush it"
+  IO.eprintln s!"warning: {lastCmd} (CHECKPOINT) failed (exit {lastRc}): {oneLine (formatDuckStderr lastErr)}; data is committed and a later checkpoint will flush it"
 
 /-- Stop the Quack server for `dbPath` (if running) and remove `<db>.quack`. -/
 public def stopServer (dbPath : String) : IO Unit := do
@@ -553,33 +590,38 @@ public def stopServer (dbPath : String) : IO Unit := do
           checkpointWithInfo dbPath info
           let (rc2, _, err2, cmd2) ← runQuackQueryRaw dbPath info s!"CALL quack_stop('quack:localhost:{info.port}')"
           unless rc2 == 0 do
-            IO.eprintln s!"warning: {cmd2} (quack_stop) failed (exit {rc2}): {err2.trimAscii}"
+            IO.eprintln s!"warning: {cmd2} (quack_stop) failed (exit {rc2}): {oneLine (formatDuckStderr err2)}"
         killPid info.pid
     removeIfPresent (quackPath dbPath)
     removeIfPresent (dbPath ++ ".quack.err")
 
-private def runClient (dbPath : String) (info : ServerInfo) (extraArgs : Array String) (sql : String)
-    (retryTransient : Bool) : IO String := do
+private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
+    (retryTransient : Bool) : IO (Except (String × Option DuckError) String) := do
   let bin ← duckdbBin
   let pid ← IO.Process.getPID
   let tmp := s!"{dbPath}.{pid}.sql.tmp"
-  let clientSql := s!"LOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
+  -- `-no-agent` + `SET errors_as_json = true`: `-agent` double-executes Quack-attached DDL/DML in DuckDB v2.0.1.
+  let clientSql := s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
   writeSecretFile tmp clientSql
   try
-    let args := #["-no-agent"] ++ extraArgs ++ #["-f", tmp]
-    let rec go : Nat → IO String
+    let args := #["-no-agent", "-json", "-f", tmp]
+    let cmdStr := s!"{bin} {" ".intercalate args.toList}"
+    let fail (out : IO.Process.Output) (derr? : Option DuckError) :=
+      Except.error (s!"{cmdStr} failed (exit {out.exitCode}): {formatDuckStderr out.stderr}", derr?)
+    let rec go : Nat → IO (Except (String × Option DuckError) String)
       | 0 => do
         let out ← IO.Process.output { cmd := bin, args }
-        if out.exitCode == 0 then return out.stdout
-        throw <| IO.userError s!"{bin} {" ".intercalate args.toList} failed (exit {out.exitCode}): {out.stderr}"
+        if out.exitCode == 0 then return .ok out.stdout
+        return fail out (parseDuckError out.stderr)
       | n + 1 => do
         let out ← IO.Process.output { cmd := bin, args }
-        if out.exitCode == 0 then return out.stdout
-        if isTransientQuackErr out.stderr then
+        if out.exitCode == 0 then return .ok out.stdout
+        let derr? := parseDuckError out.stderr
+        if derr?.any (classifyDuckError .transient) then
           IO.sleep (UInt32.ofNat (50 * (5 - n) + (pid.toNat % 37)))
           go n
         else
-          throw <| IO.userError s!"{bin} {" ".intercalate args.toList} failed (exit {out.exitCode}): {out.stderr}"
+          return fail out derr?
     go (if retryTransient then 4 else 0)
   finally
     removeIfPresent tmp
@@ -592,18 +634,34 @@ private def getServerInfo (dbPath : String) : IO ServerInfo := do
     return info
   ensureServer dbPath
 
-private def runQuack (dbPath : String) (extraArgs : Array String) (sql : String)
-    (retryTransient : Bool) : IO String := do
+private def runQuackRaw (dbPath : String) (sql : String) (retryTransient : Bool) :
+    IO (Except (String × Option DuckError) String) := do
   let info ← getServerInfo dbPath
-  try
-    runClient dbPath info extraArgs sql retryTransient
-  catch e =>
-    if isConnOrAuthErr (toString e) then
+  match ← runClientRaw dbPath info sql retryTransient with
+  | .ok out => return .ok out
+  | .error (msg, derr?) =>
+    if derr?.any (classifyDuckError .connOrAuth) then
       serverCache.modify (·.erase dbPath)
       let fresh ← ensureServer dbPath
-      runClient dbPath fresh extraArgs sql retryTransient
+      runClientRaw dbPath fresh sql retryTransient
     else
-      throw e
+      return .error (msg, derr?)
+
+private def runQuack (dbPath : String) (sql : String) (retryTransient : Bool) : IO String := do
+  match ← runQuackRaw dbPath sql retryTransient with
+  | .ok out => return out
+  | .error (msg, _) => throw <| IO.userError msg
+
+private def queryRaw (dbPath : String) (sql : String) :
+    IO (Except (String × Option DuckError) Json) := do
+  match ← runQuackRaw dbPath sql true with
+  | .error e => return .error e
+  | .ok stdout =>
+    if stdout.trimAscii.isEmpty then
+      return .ok (Json.arr #[])
+    match Json.parse stdout with
+    | .ok j => return .ok j
+    | .error e => throw <| IO.userError s!"duckdb on {dbPath} returned invalid JSON: {e}"
 
 /-- Run `CHECKPOINT` on the server owning `dbPath` so WAL pages flush into the database file. -/
 public def checkpoint (dbPath : String) : IO Unit := do
@@ -615,18 +673,14 @@ public def checkpoint (dbPath : String) : IO Unit := do
     Throws `IO.userError` carrying DuckDB's stderr on non-zero exit. -/
 public def exec (dbPath : String) (sql : String) : IO Unit := do
   let dbPath ← canonicalDbPath dbPath
-  _ ← runQuack dbPath #[] sql false
+  _ ← runQuack dbPath sql false
 
 /-- Run `sql` via the Quack server and return the rows DuckDB prints in `-json` mode (`Json.arr #[]` on empty). -/
 public def query (dbPath : String) (sql : String) : IO Json := do
   let dbPath ← canonicalDbPath dbPath
-  let stdout ← runQuack dbPath #["-json"] sql true
-  if stdout.trimAscii.isEmpty then
-    return Json.arr #[]
-  else
-    match Json.parse stdout with
-    | .ok j => return j
-    | .error e => throw <| IO.userError s!"duckdb on {dbPath} returned invalid JSON: {e}"
+  match ← queryRaw dbPath sql with
+  | .ok j => return j
+  | .error (msg, _) => throw <| IO.userError msg
 
 /-- The rows a `select` returned, decoded by `row`; a row it rejects is dropped. -/
 public def queryRows {α : Type} (dbPath sql : String) (row : Json → Option α) : IO (Array α) := do
@@ -716,21 +770,30 @@ public def schemaCurrent (dbPath : String) : IO Bool := do
   let dbPath ← canonicalDbPath dbPath
   if !(← System.FilePath.pathExists dbPath) && (← readServerInfo? dbPath).isNone then
     return false
-  try
-    let hasMeta ← queryNat dbPath
-      "select count(*) as n from information_schema.tables where table_catalog = 'r' and table_schema = 'main' and table_name = 'meta';" "n"
-    if hasMeta == 0 then return false
-    let .arr rows ← query dbPath "select value from meta where key = 'schema_version';" | return false
-    return rows[0]?.bind (·.getObjValAs? String "value" |>.toOption) == some schemaVersion
-  catch e =>
-    let msg := toString e
-    if isMetaUnreadableErr msg || isOpenDbErr msg then
+  let hasMetaSql :=
+    "select count(*) as n from information_schema.tables where table_catalog = 'r' and table_schema = 'main' and table_name = 'meta';"
+  let resetIfBroken (msg : String) (derr? : Option DuckError) : IO Bool := do
+    if derr?.any fun d => classifyDuckError .metaUnreadable d || classifyDuckError .openDb d then
       withLockPath (dbPath ++ ".lock") do
         stopServer dbPath
         removeDbFiles dbPath
       IO.eprintln s!"{dbPath}: unreadable meta/database ({oneLine msg}); deleted {dbPath} and {dbPath}.wal, recreating"
       return false
-    throw e
+    throw <| IO.userError msg
+  let hasMeta ← match ← queryRaw dbPath hasMetaSql with
+    | .error (msg, derr?) => return ← resetIfBroken msg derr?
+    | .ok j =>
+      let .arr rows := j | throw <| IO.userError s!"{dbPath}: `{hasMetaSql}` did not return an array"
+      match rows[0]? with
+      | none => pure 0
+      | some row => match row.getObjValAs? Nat "n" with
+        | .ok n => pure n
+        | .error e => throw <| IO.userError s!"{dbPath}: `{hasMetaSql}`: column n of {row.compress}: {e}"
+  if hasMeta == 0 then return false
+  match ← queryRaw dbPath "select value from meta where key = 'schema_version';" with
+  | .error (msg, derr?) => resetIfBroken msg derr?
+  | .ok (.arr rows) => return rows[0]?.bind (·.getObjValAs? String "value" |>.toOption) == some schemaVersion
+  | .ok _ => return false
 
 /-- Apply `schemaSql` when the database is new or its `meta.schema_version` differs from `schemaVersion`.
     Returns `true` when the schema was (re)created, `false` when the existing database was already current.

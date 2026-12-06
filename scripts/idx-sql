@@ -35,6 +35,7 @@ ensure_srv() {
 run_once() {
   read -r port token _pid < "${db}.quack" || return 1
   cat > "$tmp" <<EOF
+SET errors_as_json = true;
 LOAD httpfs;
 LOAD quack;
 ATTACH 'quack:localhost:$port' AS r (TOKEN '$token');
@@ -57,7 +58,7 @@ fi
 [ -f "${db}.quack" ] || ensure_srv
 rc=0
 run_once || rc=$?
-if [ "$rc" -ne 0 ] && grep -qE "Could not connect to server|Connection refused|Invalid token|Unauthorized" "$err"; then
+if [ "$rc" -ne 0 ] && grep -qE "Could not connect to server|Connection refused|Authentication failed|Invalid token|Unauthorized" "$err"; then
   ensure_srv
   rc=0
   run_once || rc=$?
