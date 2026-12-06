@@ -417,8 +417,8 @@ select distinct d.dst from dep d join decl_info i on i.name = d.dst
 -- fine, which is why this filters on `in_type`.
 select d.src, d.dst from dep d
   join decl_info i on i.name = d.src and i.module = d.module
- where d.in_type = 1 and d.dst like '\_private%' escape '\'
-   and i.name not like '\_private%' escape '\' and i.internal = 0;
+ where d.in_type = 1 and d.dst ilike '\_private%' escape '\'
+   and i.name not ilike '\_private%' escape '\' and i.internal = 0;
 
 -- Dependents that reach a declaration WITHOUT naming it: notation and macro expansion.  No edit is
 -- needed there, but a rename can still break them.  (`uses` reports this line.)

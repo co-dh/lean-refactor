@@ -66,7 +66,7 @@ public def declStatements (dbPath fragment : String) :
 from decl_info i
 join module m on m.name = i.module
 join decl_range r on r.name = i.name and r.module = i.module
-where i.user_name like '%{Db.escaped fragment}%' and i.internal = 0 and i.stmt != ''
+where i.user_name ilike '%{Db.escaped fragment}%' and i.internal = 0 and i.stmt != ''
 order by m.source, r.sl1" fun row => do
     let n ← (row.getObjValAs? String "n").toOption
     let s ← (row.getObjValAs? String "s").toOption
@@ -240,7 +240,7 @@ group by b.h order by any_value(b.nodes) desc, count(*) desc"
 private def publicSetCTE (m onInstanceLine : String) : String :=
   s!"with recursive tainted(n) as (
   select d.src from dep d
-  where d.module = '{m}' and d.dst like '\\_private%' escape '\\'
+  where d.module = '{m}' and d.dst ilike '\\_private%' escape '\\'
   union
   select d.src from dep d join tainted on d.dst = tainted.n
     join decl_info a on a.name = tainted.n and a.module = '{m}' and a.internal = 1
@@ -248,7 +248,7 @@ private def publicSetCTE (m onInstanceLine : String) : String :=
 ),
 named(n) as (
   select i.name from decl_info i
-  where i.module = '{m}' and i.name not like '\\_private%' escape '\\'
+  where i.module = '{m}' and i.name not ilike '\\_private%' escape '\\'
     and (exists (select 1 from dep d where d.dst = i.name and d.module != '{m}')
          or exists (select 1 from use_site s where s.name = i.name and s.use_module != '{m}'
                     and s.is_definition = 0)
@@ -353,7 +353,7 @@ join reachable on reachable.n = i.name
 left join decl_range r on r.name = i.name and r.module = i.module
 left join use_site u on u.name = i.name and u.use_module = i.module and u.is_definition = 1
 left join tainted t on t.n = i.name
-where i.module = '{m}' and i.internal = 0 and i.name not like '\\_private%' escape '\\'
+where i.module = '{m}' and i.internal = 0 and i.name not ilike '\\_private%' escape '\\'
   and (r.name is not null or u.name is not null)
 order by l, c") fun row => do
     let n ← (row.getObjValAs? String "n").toOption
@@ -405,7 +405,7 @@ seeded(n) as (
   join reachable on reachable.n = i.name
   left join decl_range r on r.name = i.name and r.module = i.module
   left join use_site u on u.name = i.name and u.use_module = i.module and u.is_definition = 1
-  where i.module = '{m}' and i.internal = 0 and i.name not like '\\_private%' escape '\\'
+  where i.module = '{m}' and i.internal = 0 and i.name not ilike '\\_private%' escape '\\'
     and (r.sl1 in ({onInstanceLine}) or u.l1 in ({onInstanceLine}))
 ),
 published(root, n) as (
@@ -424,7 +424,7 @@ from published
 join dep d on d.src = published.n and d.module = '{m}'
 join decl_info b on b.name = d.dst and b.module = '{m}'
 join decl_info r on r.name = published.root and r.module = '{m}'
-where d.dst like '\\_private%' escape '\\'
+where d.dst ilike '\\_private%' escape '\\'
 order by i, p") fun row => do
     let i ← (row.getObjValAs? String "i").toOption
     let p ← (row.getObjValAs? String "p").toOption
