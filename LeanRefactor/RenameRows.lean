@@ -249,7 +249,7 @@ public def envRows (mod : Name) (datas : Array ModuleData) : Array String := Id.
         out := out.push <| Db.row #[m, "const", nameCell n, lastOf n, "", if prot.contains n then "1" else "0", ""]
     for (a, t) in entriesOf (Name × Name) d `Lean.aliasExtension do
       out := out.push <| Db.row #[m, "alias", nameCell a, lastOf a, nameCell t, "0", ""]
-    for ns in entriesOf Name d `Lean.namespacesExt do
+    for ns in entriesOf Name d (mkPrivateNameCore `Lean.Namespace `Lean.namespacesExt) do
       out := out.push <| Db.row #[m, "ns", nameCell ns, lastOf ns, "", "0", ""]
     for e in entriesOf (ScopedEnvExtension.Entry Parser.ParserExtension.OLeanEntry) d `Lean.Parser.parserExtension do
       match e with
@@ -296,7 +296,7 @@ public def check (dbPath module : String) (env : Environment) (fileMap : FileMap
   let expect := scopeRows module trees
   unless scopes.size == expect.size do bad := bad.push s!"rn_scope: {scopes.size} rows, elaboration has {expect.size} command contexts"
   let sites ← Db.queryRows dbPath
-    s!"select cast(b0 as varchar) b0, cast(b1 as varchar) b1, name, recorded, resolved, locals, own, shadowed from rn_site where module = '{q}' and what = 'ident' order by b0, b1" fun j => do
+    s!"select cast(b0 as varchar) b0, cast(b1 as varchar) b1, name, cast(recorded as varchar) recorded, resolved, locals, own, cast(shadowed as varchar) shadowed from rn_site where module = '{q}' and what = 'ident' order by b0, b1" fun j => do
       let f := #[module, ← col j "b0", ← col j "b1", "ident", ← col j "name", ← col j "recorded", ← col j "resolved", ← col j "locals", "", ← col j "shadowed"]
       (siteOfFields f).toOption
   let nFresh := ((siteRows module fileMap refs trees commands).filter fun r => (r.splitOn Db.fieldSep)[3]? == some "ident").size
@@ -328,7 +328,7 @@ public def check (dbPath module : String) (env : Environment) (fileMap : FileMap
     | none, none => pure ()
     | some _, none => bad := bad.push s!"{tag}: no locals stored, elaboration has a term there"
     | none, some _ => bad := bad.push s!"{tag}: locals stored, elaboration has no term there"
-  let consts ← Db.queryRows dbPath "select name, last from rn_env where what = 'const'" fun j => do
+  let consts ← Db.queryRows dbPath "select name, last from rn_env where what = 'const' and module not in (select name from module)" fun j => do
     some (← col j "name", ← col j "last")
   for (cell, last) in consts do
     match ofNameCell cell with
