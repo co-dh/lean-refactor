@@ -320,7 +320,7 @@ select o.module, o.dst, 'open', o.ns from open_ns o where o.module <> o.dst;
 
 /-- True when the database already carries `schemaVersion` in `meta`.
     Any failure (missing file, missing `meta` table, corrupt db) means not current. -/
-private def schemaCurrent (dbPath : String) : IO Bool := do
+public def schemaCurrent (dbPath : String) : IO Bool := do
   unless ← System.FilePath.pathExists dbPath do return false
   try
     let .arr rows ← query dbPath "select value from meta where key = 'schema_version';" | return false

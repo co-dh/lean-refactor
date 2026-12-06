@@ -360,8 +360,46 @@ private def lakeUpToDate (dir : System.FilePath) (modules : Array String) : IO B
   unless out.exitCode == 0 do IO.eprint out.stderr; IO.eprint out.stdout
   return out.exitCode == 0
 
-/-- Bring the repository's database up to date in `<db>.new` and rename it over `<db>` only after
-    every write succeeds; readers always see the last complete index. -/
+private def unbuiltMessage (dir : System.FilePath) (label : String) (scanned : Array Module)
+    (built : System.FilePath → String → String → IO Bool) : IO (Option String) := do
+  let mut old ← scanned.filterM fun m => return !(← built dir m.name m.source)
+  -- A trace the cache restored holds no source hash to compare, so the modules the trace check
+  -- fails are put to lake itself, which owns the truth (`depHash`): all up to date, none is old.
+  if !old.isEmpty && (← lakeUpToDate dir (old.map (·.name))) then old := #[]
+  if old.isEmpty then return none
+  let names := " ".intercalate (old.map (·.name)).toList
+  let artefacts := " ".intercalate (old.map fun m => s!"{dir / Db.buildDir / (m.name.replace "." "/")}.*").toList
+  return some s!"{label}: {old.size} module(s) edited since their last build: {names}\n  \
+    build them with `lake -d {dir} build {names}`\n  \
+    or, for a module no target builds, drop its rows by deleting its artefacts: `rm {artefacts}`"
+
+private def reportUnbuilt (unbuilt : Array String) (strict : Bool) (log : String → IO Unit) : IO Unit := do
+  unless unbuilt.isEmpty do
+    let report := "\n".intercalate unbuilt.toList ++ "\nthe index holds these modules' rows from their \
+      last build"
+    if strict then throw <| IO.userError s!"{report}, so it answers for none of them until they are built"
+    log s!"{report}; each file this command touches is checked against its build, and an edited one is \
+      elaborated rather than read from the index"
+
+private def refreshOne (workPath : String) (repo : Db.Repo) (self : String) (lakeArgs : Array String)
+    (packages : Array System.FilePath) (me : Option System.FilePath) (log : String → IO Unit) : IO Unit := do
+  let dir := dirOf repo me
+  let label := (me.map toString).getD "."
+  if me == repo.pkg then
+    let (n, d, _) ← refresh workPath packages me
+    log s!"{label}: index refreshed: {n} module(s) re-extracted, {d} dropped"
+  else
+    let args := lakeArgs ++ #["env", self, "index-package", workPath, label] ++ packages.map toString
+    let out ← IO.Process.output { cmd := "lake", args, cwd := some dir }
+    unless out.stdout.isEmpty do log out.stdout.trimAsciiEnd.toString
+    unless out.stderr.isEmpty do IO.eprint out.stderr
+    if out.exitCode != 0 then
+      throw <| IO.userError s!"{label}: `lake {" ".intercalate (lakeArgs ++ #["env"]).toList} \
+        lean-refactor index-package` exited {out.exitCode}; its stderr is above.  A dependency path \
+        its lakefile reads from a configuration option is passed as `lean-refactor index -K key=value`"
+
+/-- Bring the repository's database up to date; stages `<db>.new` only when some package has
+    changed or missing rows, so an unchanged index does no copy, checkpoint, or rename. -/
 public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
     (built : System.FilePath → String → String → IO Bool) (log : String → IO Unit)
     (full : Bool := false) : IO (Nat × Nat) := do
@@ -370,72 +408,76 @@ public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
   let cleanup : IO Unit := do
     Db.removeIfPresent workPath
     Db.removeIfPresent (workPath ++ ".wal")
-  cleanup
-  if !full && (← System.FilePath.pathExists dbPath) then
-    let cpOut ← IO.Process.output { cmd := "cp", args := #["--reflink=auto", dbPath, workPath] }
-    unless cpOut.exitCode == 0 do
-      cleanup
-      throw <| IO.userError s!"stage copy (`cp --reflink=auto {dbPath} {workPath}`) failed (exit {cpOut.exitCode}): {cpOut.stderr}"
-  try
-    let packages ← nestedPackages repo.root
-    warnStaleIndexes repo packages
-    _ ← Db.ensureSchema workPath
-    let self := (← IO.appPath).toString
-    let mut unbuilt : Array String := #[]
-    let mut reExtracted := 0
-    let mut dropped := 0
-    for me in (#[none] ++ packages.map some : Array (Option System.FilePath)) do
+  let packages ← nestedPackages repo.root
+  warnStaleIndexes repo packages
+  let allPkgs : Array (Option System.FilePath) := #[none] ++ packages.map some
+  let self := (← IO.appPath).toString
+  let mut unbuilt : Array String := #[]
+  let mut reExtracted := 0
+  let mut dropped := 0
+  let current ← if full then pure false else Db.schemaCurrent dbPath
+  if current then
+    let mut dirty : Array (Option System.FilePath × Nat × Nat) := #[]
+    for me in allPkgs do
       let dir := dirOf repo me
       let label := (me.map toString).getD "."
       unless ← (dir / Db.buildDir).isDir do
-        let stored ← storedModules workPath fun source => packageOf packages source == me
+        let stored ← storedModules dbPath fun source => packageOf packages source == me
         unless stored.isEmpty do
           unbuilt := unbuilt.push s!"{label}: not built ({dir / Db.buildDir} missing), so none of its \
             {stored.size} indexed module(s) can be checked; build it with `lake -d {dir} build`"
         continue
-      let (scanned, stale, removed, _) ← compare workPath dir packages me
-      let mut old ← scanned.filterM fun m => return !(← built dir m.name m.source)
-      -- A trace the cache restored holds no source hash to compare, so the modules the trace check
-      -- fails are put to lake itself, which owns the truth (`depHash`): all up to date, none is old.
-      if !old.isEmpty && (← lakeUpToDate dir (old.map (·.name))) then old := #[]
-      unless old.isEmpty do
-        let names := " ".intercalate (old.map (·.name)).toList
-        -- The second fix is for a module no target builds any more: its artefacts are left from a
-        -- build long ago, and deleting them drops its rows instead.
-        let artefacts := " ".intercalate (old.map fun m => s!"{dir / Db.buildDir / (m.name.replace "." "/")}.*").toList
-        unbuilt := unbuilt.push s!"{label}: {old.size} module(s) edited since their last build: {names}\n  \
-          build them with `lake -d {dir} build {names}`\n  \
-          or, for a module no target builds, drop its rows by deleting its artefacts: `rm {artefacts}`"
-      if stale.isEmpty && removed.isEmpty then continue
-      if me == repo.pkg then
-        let (n, d, _) ← refresh workPath packages me
-        log s!"{label}: index refreshed: {n} module(s) re-extracted, {d} dropped"
-      else
-        let args := lakeArgs ++ #["env", self, "index-package", workPath, label] ++ packages.map toString
-        let out ← IO.Process.output { cmd := "lake", args, cwd := some dir }
-        unless out.stdout.isEmpty do log out.stdout.trimAsciiEnd.toString
-        unless out.stderr.isEmpty do IO.eprint out.stderr
-        if out.exitCode != 0 then
-          throw <| IO.userError s!"{label}: `lake {" ".intercalate (lakeArgs ++ #["env"]).toList} \
-            lean-refactor index-package` exited {out.exitCode}; its stderr is above.  A dependency path \
-            its lakefile reads from a configuration option is passed as `lean-refactor index -K key=value`"
-      reExtracted := reExtracted + stale.size
-      dropped := dropped + removed.size
-    unless unbuilt.isEmpty do
-      let report := "\n".intercalate unbuilt.toList ++ "\nthe index holds these modules' rows from their \
-        last build"
-      if strict then throw <| IO.userError s!"{report}, so it answers for none of them until they are built"
-      log s!"{report}; each file this command touches is checked against its build, and an edited one is \
-        elaborated rather than read from the index"
-    try Db.exec workPath "checkpoint;"
-    catch e => throw <| IO.userError s!"checkpoint staged index ({workPath}) failed: {e}"
-    try IO.FS.rename workPath dbPath
-    catch e => throw <| IO.userError s!"publish staged index (`rename {workPath} {dbPath}`) failed: {e}"
-    Db.removeIfPresent (workPath ++ ".wal")
-    return (reExtracted, dropped)
-  catch e =>
+      let (scanned, stale, removed, _) ← compare dbPath dir packages me
+      if let some msg ← unbuiltMessage dir label scanned built then unbuilt := unbuilt.push msg
+      if !stale.isEmpty || !removed.isEmpty then dirty := dirty.push (me, stale.size, removed.size)
+    if dirty.isEmpty then
+      reportUnbuilt unbuilt strict log
+      return (0, 0)
     cleanup
-    throw e
+    let cpOut ← IO.Process.output { cmd := "cp", args := #["--reflink=auto", dbPath, workPath] }
+    unless cpOut.exitCode == 0 do
+      cleanup
+      throw <| IO.userError s!"stage copy (`cp --reflink=auto {dbPath} {workPath}`) failed (exit {cpOut.exitCode}): {cpOut.stderr}"
+    try
+      _ ← Db.ensureSchema workPath
+      for (me, n, d) in dirty do
+        refreshOne workPath repo self lakeArgs packages me log
+        reExtracted := reExtracted + n
+        dropped := dropped + d
+      reportUnbuilt unbuilt strict log
+      try Db.exec workPath "checkpoint;"
+      catch e => throw <| IO.userError s!"checkpoint staged index ({workPath}) failed: {e}"
+      try IO.FS.rename workPath dbPath
+      catch e => throw <| IO.userError s!"publish staged index (`rename {workPath} {dbPath}`) failed: {e}"
+      Db.removeIfPresent (workPath ++ ".wal")
+      return (reExtracted, dropped)
+    catch e =>
+      cleanup
+      throw e
+  else
+    cleanup
+    try
+      _ ← Db.ensureSchema workPath
+      for me in allPkgs do
+        let dir := dirOf repo me
+        let label := (me.map toString).getD "."
+        unless ← (dir / Db.buildDir).isDir do continue
+        let (scanned, stale, removed, _) ← compare workPath dir packages me
+        if let some msg ← unbuiltMessage dir label scanned built then unbuilt := unbuilt.push msg
+        if stale.isEmpty && removed.isEmpty then continue
+        refreshOne workPath repo self lakeArgs packages me log
+        reExtracted := reExtracted + stale.size
+        dropped := dropped + removed.size
+      reportUnbuilt unbuilt strict log
+      try Db.exec workPath "checkpoint;"
+      catch e => throw <| IO.userError s!"checkpoint staged index ({workPath}) failed: {e}"
+      try IO.FS.rename workPath dbPath
+      catch e => throw <| IO.userError s!"publish staged index (`rename {workPath} {dbPath}`) failed: {e}"
+      Db.removeIfPresent (workPath ++ ".wal")
+      return (reExtracted, dropped)
+    catch e =>
+      cleanup
+      throw e
 
 /-- `lean-refactor index [--full] [-K key=value]…`: `freshen` the repository's one database and print
     one line per refreshed package and a summary.  Returns the process exit code: nonzero when a
