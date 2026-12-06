@@ -176,7 +176,8 @@ public def siteRows (module : String) (fileMap : FileMap) (refs : Lsp.ModuleRefs
           seen := seen.insert (r.start.byteIdx, r.stop.byteIdx)
           idents := idents.push (r.start.byteIdx, r.stop.byteIdx, ti.stx.getId)
   let shadowedNames := Elaborate.expansionShadowed trees
-  let mut out := #[]
+  -- `source`: the hash of the text every offset here is into, so a reader of a file edited since refuses
+  let mut out := #[Db.row #[module, "0", "0", "source", toString (hash fileMap.source), "0", "", "", "", "0"]]
   for (b0, b1, id) in idents do
     let resolved := match Elaborate.commandCtxAt? trees ⟨b0⟩ with
       | some c => (Json.arr ((ResolveName.resolveGlobalName c.env c.options c.currNamespace c.openDecls id).toArray.map

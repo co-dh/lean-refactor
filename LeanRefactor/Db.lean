@@ -171,7 +171,7 @@ public def cell (h : UInt64) : String :=
     `ensureSchema` reacts by deleting the database, and that is the point: a refresh re-extracts only
     the modules whose artefacts changed, so after a keying change the untouched modules would keep
     rows computed by the old algorithm and a grouping query would silently mix two generations. -/
-public def schemaVersion : String := "15"
+public def schemaVersion : String := "16"
 
 /-- The complete DDL (given below verbatim). -/
 public def schemaSql : String :=
