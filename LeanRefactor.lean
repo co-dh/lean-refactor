@@ -8,6 +8,7 @@ import LeanRefactor.Graph
 import LeanRefactor.Halstead
 import LeanRefactor.Index
 import LeanRefactor.Query
+import LeanRefactor.SiteIndex
 import LeanRefactor.SyntaxQuery
 import LeanRefactor.SyntaxRows
 
@@ -1051,6 +1052,16 @@ private structure ScannedFile where
   /-- The env of the file's IMPORTS, not of the file itself — `elaboratesCleanly` re-elaborates the
       candidate text against it, which the file's own declarations in scope would make impossible. -/
   env : Environment
+  /-- Each identifier in a reference slot that no `.ilean` reference starts at, its scope, and the
+      constants it resolves to there (`resolvedAt`): read off the elaborated environment, or off
+      the `rn_site` rows, which stored that very answer. -/
+  unrecorded : Array (Syntax × Elab.CommandContextInfo × List Name)
+  /-- The ranges of the patterns of every `match` the elaborator ran. -/
+  patterns : Array Syntax.Range
+  /-- The names some macro expansion binds a shadowing local for (`expansionShadowed`). -/
+  shadowed : NameSet
+  /-- Whether `s` is a token of the scope `c`, which `Name.toStringWithToken` must quote. -/
+  isToken : Elab.CommandContextInfo → String → Bool
 
 /-- The identifier a site's text is, read by the term parser, and whether it is `@`-explicit. -/
 private def siteIdent? (env : Environment) (text : String) : Option (Bool × Name) := do
@@ -1266,7 +1277,8 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw)
     (old new : Name) (text : String) (survivor := false) (opener : Option SyntaxNodeKind := none)
     (oldStays := false) (moved : List (Name × Name) := [])
     (nsMoves : List (Name × Name) := []) (removed : List Name := []) (binding := false) (field := false)
-    (recorded := false) (declares := true) (lctx : LocalContext := {}) :
+    (recorded := false) (declares := true) (lctx : LocalContext := {})
+    (isToken : Elab.CommandContextInfo → String → Bool := fun c s => (Lean.Parser.getTokenTable c.env).find? s |>.isSome) :
     Except String String := do
   let some c := commandCtxAt? trees start | .error "no command scope recorded"
   -- A field access `x.f` reads `f` in the namespace of `x`'s type; when the same batch renames that type
@@ -1282,8 +1294,7 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw)
   let some (explicit, id) := siteIdent? c.env text
     | .error s!"`{text}` does not parse as an identifier"
   -- A part that is a token of the scope (`prefix`) is written `«prefix»`, or the edit does not parse.
-  let tokens := Lean.Parser.getTokenTable c.env
-  let at_ (n : Name) := (if explicit then "@" else "") ++ n.toStringWithToken (isToken := fun s => (tokens.find? s).isSome)
+  let at_ (n : Name) := (if explicit then "@" else "") ++ n.toStringWithToken (isToken := isToken c)
   if let some kind := opener then
     if oldStays then return text
     -- `old` is `N ++ id`; the site names `new` relative to the same `N`.
@@ -1356,6 +1367,10 @@ private def dedupeEdits (edits : Array Edit) : Array Edit := Id.run do
       kept := kept.push edit
   return kept
 
+/-- Where the build tree keeps `moduleName`'s reference data. -/
+private def ileanPath (moduleName : String) : System.FilePath :=
+  System.FilePath.mk Db.buildDir / System.FilePath.mk (moduleName.replace "." "/" ++ ".ilean")
+
 /-- Elaborate `path` once, keeping what the reference passes read.  Lean's parser is extensible, so
     the file cannot even be parsed without the environment its imports build; that elaboration is the
     cost every rename pays, and `ScannedFile` is what makes one payment serve a whole batch. -/
@@ -1370,8 +1385,29 @@ private def scanFile (path moduleName : String) : IO (Except UInt32 ScannedFile)
         return .error 1
   let trees := frontend.commandState.infoState.trees.toArray
   let (liveReferences, _) ← (Server.findModuleRefs inputCtx.fileMap trees).toLspModuleRefs
+  let unrecorded := (unrecordedIdents inputCtx.fileMap liveReferences trees frontend.commands).map
+    fun (stx, c) => (stx, c, resolvedAt c c.env stx.getId)
   return .ok { source, fileMap := inputCtx.fileMap, commands := frontend.commands,
-               references := liveReferences, trees, env }
+               references := liveReferences, trees, env, unrecorded,
+               patterns := patternRanges (termInfos trees), shadowed := expansionShadowed trees,
+               isToken := fun c s => (Lean.Parser.getTokenTable c.env).find? s |>.isSome }
+
+private def namePair (r : Rename) : Name × Name := (parseName r.declName, parseName r.replacement)
+
+/-- The same `ScannedFile`, read from the index rows instead of elaborated: the `.ilean` for the
+    references, `SiteIndex.load` for the rest.  `LEAN_REFACTOR_FORCE_ELAB` selects the elaborating
+    `scanFile`, which is the oracle the tests compare this against and no fallback: a site the rows
+    cannot decide is an error naming it. -/
+private def scanFileFor (path moduleName : String) (renames : Array (Name × Name)) :
+    IO (Except UInt32 ScannedFile) := do
+  if (← IO.getEnv "LEAN_REFACTOR_FORCE_ELAB").isSome then return ← scanFile path moduleName
+  let source ← IO.FS.readFile path
+  let ilean := (← Ilean.load (ileanPath moduleName)).references
+  match ← SiteIndex.load (← Db.locate).db path moduleName source ilean renames with
+  | .error e => IO.eprintln e; return .error 1
+  | .ok s => return .ok { source, fileMap := s.fileMap, commands := s.commands, references := ilean,
+                          trees := s.trees, env := s.env, unrecorded := s.unrecorded, patterns := s.patterns,
+                          shadowed := s.shadowed, isToken := s.isToken }
 
 /-- Whether `p` sits in a template body — a quotation, notation, macro or elab — which is elaborated
     where it is used, not in its own command's scope. -/
@@ -1382,13 +1418,6 @@ private def inTemplate (scan : ScannedFile) (p : String.Pos.Raw) : Bool :=
       ``Lean.Parser.Command.macro_rules, ``Lean.Parser.Command.elab,
       ``Lean.Parser.Command.elab_rules].any s.isOfKind
   | none => false
-
-/-- Whether some macro expansion whose output names `id` has a local that shadows it — one named by a
-    prefix of `id`, as Lean's local resolution reads `n.f` as the local `n` projected. -/
-private def shadowedAtExpansion (trees : Array Elab.InfoTree) (id : Name) : Bool :=
-  trees.any fun t => t.foldInfo (init := false) fun _ info acc => acc || match info with
-    | .ofMacroExpansionInfo m => (identsIn m.output).any (·.getId == id) && lctxShadows m.lctx id
-    | _ => false
 
 /-- Every site in `scan` that names the CONSTANT `r.declName` — never an identifier that merely ends
     the same way, which is how `A.bar` once rewrote every use of `B.bar`:
@@ -1431,13 +1460,13 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
           locals := locals.push r.start.byteIdx
           sites := sites.push { range := ⟨scan.fileMap.utf8PosToLspPos r.start,
             scan.fileMap.utf8PosToLspPos r.stop⟩, parent? := none }
-  for (stx, c) in unrecordedIdents scan.fileMap scan.references scan.trees scan.commands do
+  for (stx, c, resolved) in scan.unrecorded do
     let some range := stx.getRange? | continue
     -- An unhygienic template's identifier resolves where the template is USED, so a local of an
     -- expansion that shadows it makes it no reference to the constant.
-    if resolvedAt c c.env stx.getId == [old] &&
+    if resolved == [old] &&
         !(inTemplate scan range.start && !c.options.getBool `hygiene true &&
-          shadowedAtExpansion scan.trees stx.getId) then
+          scan.shadowed.contains stx.getId) then
       sites := sites.push { range := ⟨scan.fileMap.utf8PosToLspPos range.start,
         scan.fileMap.utf8PosToLspPos range.stop⟩, parent? := none }
   let mut edits := #[]
@@ -1473,7 +1502,7 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
         (oldStays := !withDefinition && !survivor) moved nsMoves removed
         (binding := defStarts.contains start.byteIdx) (field := field)
         (recorded := recordedStarts.contains start.byteIdx && !locals.contains start.byteIdx)
-        (declares := withDefinition) (lctx := lctx)
+        (declares := withDefinition) (lctx := lctx) (isToken := scan.isToken)
     match spelled with
     | .ok replacement => unless replacement == text do edits := edits.push { start, stop, line, replacement }
     | .error why => unless failures.contains (line, why) do failures := failures.push (line, why)
@@ -1544,7 +1573,7 @@ private def reportEdits (path source : String) (edits : Array Edit) : IO Unit :=
     elaborator ran (`patternRanges`) holds it. -/
 private def renameReferences (path moduleName : String) (renames : Array Rename) (apply : Bool)
     (inPattern? : Option Bool := none) : IO UInt32 := do
-  match ← scanFile path moduleName with
+  match ← scanFileFor path moduleName (renames.map namePair) with
   | .error code => return code
   | .ok scan =>
     let some (edits, failures) ←
@@ -1553,7 +1582,7 @@ private def renameReferences (path moduleName : String) (renames : Array Rename)
     -- and the file still exits 1 for the ones without.
     reportFailures path failures
     let failed : UInt32 := if failures.isEmpty then 0 else 1
-    let pats := patternRanges (termInfos scan.trees)
+    let pats := scan.patterns
     let (inP, inT) := edits.partition fun e => pats.any fun r => r.start ≤ e.start && e.stop ≤ r.stop
     if inPattern?.isSome then
       IO.println s!"{path}: {inT.size} use(s) in term position, {inP.size} in pattern position"
@@ -1565,7 +1594,7 @@ private def renameReferences (path moduleName : String) (renames : Array Rename)
     unless apply do IO.println "preview only; pass --apply to write"; return failed
     let updated := applyEdits scan.source (independentEdits edits).1
     IO.FS.writeFile path updated
-    unless ← elaboratesCleanly scan.env path updated do
+    unless ← fileElaboratesCleanly path updated do
       IO.FS.writeFile path scan.source
       IO.eprintln s!"{path}: renaming {renameList renames} does not elaborate; restored"
       return 1
@@ -1588,10 +1617,6 @@ private def buildArtefacts (path : String) : Array String :=
   | .ok moduleName =>
     let base := Db.buildDir ++ "/" ++ moduleName.replace "." "/"
     #[".olean", ".olean.hash", ".olean.server", ".olean.private", ".ilean", ".trace"].map (base ++ ·)
-
-/-- Where the build tree keeps `moduleName`'s reference data. -/
-private def ileanPath (moduleName : String) : System.FilePath :=
-  System.FilePath.mk Db.buildDir / System.FilePath.mk (moduleName.replace "." "/" ++ ".ilean")
 
 /-- Delete the artefacts of every path the failed build actually compiled AS A MODULE, and only
     those: the split parts are the evidence, and a module the build never reached still has the
@@ -2599,7 +2624,7 @@ private def dropStagedFiles (staged : Array String) : IO Unit := do
     `path`.  Exit 3 means the file names none of the declarations, which is not an error. -/
 private def renameDeclStage (path stagePath : String) (renames : Array Rename) : IO UInt32 := do
   let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
-  match ← scanFile path moduleName with
+  match ← scanFileFor path moduleName (renames.map namePair) with
   | .error code => return code
   | .ok scan =>
     let some (edits, failures) ←
@@ -2781,7 +2806,8 @@ private def namesOld (c : Elab.CommandContextInfo) (old : Name) (id : Name) : Bo
 private def collapseStage (path stagePath declName replacement : String) (dropCallArg? : Option Nat) :
     IO UInt32 := do
   let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
-  let scan ← match ← scanFile path moduleName with | .ok scan => pure scan | .error code => return code
+  let scan ← match ← scanFileFor path moduleName #[(parseName declName, parseName replacement)] with
+    | .ok scan => pure scan | .error code => return code
   let some (uses, failures) ← okOr s!"{path}: "
       (batchRenameEdits scan #[{ declName, replacement }] (withDefinition := false) (survivor := true)) | return 1
   -- `declName` is deleted, so a site left on it cannot build: every failing site is named.

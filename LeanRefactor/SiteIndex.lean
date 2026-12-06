@@ -51,10 +51,10 @@ private def sqlList (xs : Array String) : String :=
     text by Lean's own name-literal reader, an atom's text is its source slice. -/
 private partial def rebuild (source : String) (nodes : Array SyntaxRows.Node) (kids : Array (Array Nat))
     (i : Nat) : Except String Syntax := do
-  let n := nodes[i]!
+  let some n := nodes[i]? | throw s!"syntax_node: no node {i}"
   let info : SourceInfo :=
     if n.b0 == 0 && n.b1 == 0 then .none
-    else .original "".toSubstring ⟨n.b0⟩ "".toSubstring ⟨n.b1⟩
+    else .original "".toRawSubstring ⟨n.b0⟩ "".toRawSubstring ⟨n.b1⟩
   let text := String.Pos.Raw.extract source ⟨n.b0⟩ ⟨n.b1⟩
   match n.kind with
   | "atom" => return .atom info text
@@ -62,10 +62,10 @@ private partial def rebuild (source : String) (nodes : Array SyntaxRows.Node) (k
   | "ident" =>
     let some name := Syntax.decodeNameLit ("`" ++ text)
       | throw s!"syntax_node: the identifier at {n.b0}-{n.b1} reads `{text}`, which is no name"
-    return .ident info text.toSubstring name []
-  | k => return .node .none k.toName (← (kids[i]!).mapM (rebuild source nodes kids ·))
+    return .ident info text.toRawSubstring name []
+  | k => return .node .none k.toName (← ((kids[i]?).getD #[]).mapM (rebuild source nodes kids ·))
 
-private def rangeStx (b0 b1 : Nat) : Syntax := .atom (.original "".toSubstring ⟨b0⟩ "".toSubstring ⟨b1⟩) ""
+private def rangeStx (b0 b1 : Nat) : Syntax := .atom (.original "".toRawSubstring ⟨b0⟩ "".toRawSubstring ⟨b1⟩) ""
 
 /-- The `lctx` of the user names, first to last. -/
 private def lctxOf (names : List Name) : LocalContext × Array FVarId :=
@@ -90,13 +90,12 @@ private def scopedActive (c : Elab.CommandContextInfo) (ns : Name) : Bool :=
     | .simple o _ => o == ns
     | .explicit .. => false
 
-/-- A name whose resolution is decided by a reserved-name predicate (`f.eq_1`, `f.induct`, …), which
-    reads extension state the rows do not hold: such a name is refused where it would matter. -/
-private def reservedLike (n : Name) : Bool :=
-  match n with
-  | .str _ s => Meta.isEqnLikeSuffix s || ["induct", "induct_unfolding", "mutual_induct", "mutual_induct_unfolding",
-      "fun_cases", "fun_cases_unfolding", "splitter"].contains s
-  | _ => false
+/-- Every identifier of a namespace slot (`namespace`, `section`, `end`, `open …`, `export`) in `stx`. -/
+private partial def slotIdents (stx : Syntax) : Array Syntax :=
+  if [``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section, ``Lean.Parser.Command.end,
+      ``Lean.Parser.Command.openSimple, ``Lean.Parser.Command.openScoped, ``Lean.Parser.Command.openOnly,
+      ``Lean.Parser.Command.openHiding, ``Lean.Parser.Command.openRenaming, ``Lean.Parser.Command.export].any stx.isOfKind
+  then Elaborate.identsIn stx else stx.getArgs.flatMap slotIdents
 
 /-- Read `moduleName`'s scan from the index at `dbPath`.  `source` is the file's current text,
     `ilean` its `.ilean` references, `renames` the `(old, new)` pairs being rewritten. -/
@@ -142,7 +141,6 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
   let addNames (s : Std.HashSet String) (n : Name) : Std.HashSet String :=
     n.components.foldl (init := s) fun s c => match c with | .str _ x => s.insert x | _ => s
   for (o, w) in renames do lasts := addNames (addNames lasts o) w
-  let mut siteBad := #[]
   for r in rows do
     if r.what != "ident" then continue
     let name ← match RenameRows.ofNameCell r.name with
@@ -153,25 +151,20 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
       | .error e => return .error s!"{path}:{r.b0}: rn_site row: {e}"
     if starts.contains r.b0 || (resolved.resolved.getD []).any (isOld ·.1) then
       lasts := addNames lasts name
-      if reservedLike name then siteBad := siteBad.push s!"{path}:{r.b0}: `{name}` ends in a reserved-name suffix; the rows do not hold what decides it"
-  if let some e := siteBad[0]? then return .error e
+    -- `namesOld` resolves the prefix of `f.eq_1`, so its constants must be there too
+    if let .str p s := name then if Meta.isEqnLikeSuffix s then lasts := addNames lasts p
   -- the identifiers of the namespace slots, for `namespaceEdits`
-  let slotKinds := [``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section, ``Lean.Parser.Command.end,
-    ``Lean.Parser.Command.openSimple, ``Lean.Parser.Command.openScoped, ``Lean.Parser.Command.openOnly,
-    ``Lean.Parser.Command.openHiding, ``Lean.Parser.Command.openRenaming, ``Lean.Parser.Command.export]
-  let rec slotIdents (stx : Syntax) : Array Syntax :=
-    if slotKinds.any stx.isOfKind then Elaborate.identsIn stx else stx.getArgs.flatMap slotIdents
   for cmd in commands do
     for id in slotIdents cmd do lasts := addNames lasts id.getId
   -- the environment: the closure's constants whose last component is among `lasts`
   let closure := s!"with recursive c(m) as (select '{q}' union select 'Init' union select e.dst from c join import_edge e on e.src = c.m \
     union select r.dep from c join rn_closure r on r.module = c.m)"
   let envRows ← Db.queryRows dbPath
-    s!"{closure} select distinct what, name, info, cast(prot as varchar) prot from rn_env where module in (select m from c) and what in ('const', 'alias', 'ns') and last in ({sqlList lasts.toArray})" fun j =>
-      some (← col j "what", ← col j "name", (col j "info").getD "", (col j "prot").getD "0")
+    s!"{closure} select distinct what, name, info, cast(prot as varchar) prot from rn_env where module in (select m from c) and what in ('const', 'alias', 'ns') and last in ({sqlList lasts.toArray})" fun j => do
+      pure (← col j "what", ← col j "name", (col j "info").getD "", (col j "prot").getD "0")
   let tokenRows ← Db.queryRows dbPath
-    s!"{closure} select distinct name, scope from rn_env where module in (select m from c) and what = 'token'" fun j =>
-      some (← col j "name", (col j "scope").getD "")
+    s!"{closure} select distinct name, scope from rn_env where module in (select m from c) and what = 'token'" fun j => do
+      pure (← col j "name", (col j "scope").getD "")
   let mut env ← mkEmptyEnvironment
   env := env.setMainModule moduleName.toName
   for (what, cell, info, prot) in envRows do
@@ -190,50 +183,51 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
       match RenameRows.ofNameCell info with
       | .ok t => env := addAlias env n t
       | .error e => return .error s!"{path}: rn_env alias target `{info}`: {e}"
-    | _ => env := registerNamespace env n
+    | _ => env := env.registerNamespace n
   let builtin := Parser.getTokenTable env
   let mut global : Std.HashSet String := {}
-  let mut scoped : Array (Name × String) := #[]
+  let mut tokScoped : Array (Name × String) := #[]
   for (t, sc) in tokenRows do
     if sc.isEmpty then global := global.insert t
     else match RenameRows.ofNameCell sc with
-      | .ok ns => scoped := scoped.push (ns, t)
+      | .ok ns => tokScoped := tokScoped.push (ns, t)
       | .error e => return .error s!"{path}: rn_env token scope `{sc}`: {e}"
   let isToken (c : Elab.CommandContextInfo) (s : String) : Bool :=
-    (builtin.find? s).isSome || global.contains s || scoped.any fun (ns, t) => t == s && scopedActive c ns
+    (builtin.find? s).isSome || global.contains s || tokScoped.any fun (ns, t) => t == s && scopedActive c ns
   -- the trees: one `commandCtx` per scope row, the term infos of its sites below the innermost holding them
   let mut perScope : Array (Array Elab.InfoTree) := scopes.map fun _ => #[]
   let scopeOf (b0 : Nat) : Option Nat :=
-    scopes.foldl (init := none) fun acc r => if r.b0 ≤ b0 && b0 < r.b1 then some r.id else acc
+    scopes.foldl (init := none) fun acc (r : RenameRows.ScopeRow) => if r.b0 ≤ b0 && b0 < r.b1 then some r.id else acc
   let mut siteById : Std.HashMap Nat SiteRow := {}
+  for r in rows do if r.what == "ident" then siteById := siteById.insert r.b0 r
   for r in rows do
-    if r.what == "ident" then siteById := siteById.insert r.b0 r
     let some i := scopeOf r.b0 | continue
     let mk (lctx : LocalContext) (expr : Expr) : Elab.InfoTree :=
       .node (.ofTermInfo { elaborator := .anonymous, stx := rangeStx r.b0 r.b1, lctx, expectedType? := none, expr,
                            isBinder := false }) {}
+    let localsOf (cell : String) : Except String (List Name) :=
+      if cell.isEmpty then .ok [] else (RenameRows.siteOfFields #["", "0", "0", "ident", "[]", "0", "", cell, "", "0"]).map (·.locals.getD [])
     if r.what == "ident" && !r.locals.isEmpty then
-      match RenameRows.siteOfFields #["", toString r.b0, toString r.b1, "ident", r.name, "0", "", r.locals, "", "0"] with
-      | .ok s => perScope := perScope.modify i (·.push (mk (lctxOf (s.locals.getD [])).1 (.const `rn.site [])))
+      match localsOf r.locals with
+      | .ok ls => perScope := perScope.modify i (·.push (mk (lctxOf ls).1 (.const `rn.site [])))
       | .error e => return .error s!"{path}:{r.b0}: rn_site locals: {e}"
     else if r.what == "fvar" then
-      match RenameRows.ofNameCell r.own with
-      | .ok own =>
-        let (l, ids) := lctxOf [own]
-        perScope := perScope.modify i (·.push (mk l (.fvar ids[0]!)))
-      | .error e => return .error s!"{path}:{r.b0}: rn_site own: {e}"
-  let kidsOf : Array (Array Nat) := scopes.foldl (init := scopes.map fun _ => #[]) fun acc r =>
-    if r.parent < 0 then acc else acc.modify r.parent.toNat (·.push r.id)
-  let rec tree (i : Nat) (fuel : Nat) : Elab.InfoTree :=
-    let r := scopes[i]!
-    let c : Elab.CommandContextInfo := { env, fileMap, mctx := {}, options := r.scope.options,
-      currNamespace := r.scope.ns, openDecls := r.scope.opens, ngen := {} }
-    let below := match fuel with
-      | 0 => #[]
-      | f + 1 => (kidsOf[i]!).map (tree · f)
-    .context (.commandCtx c) (.node (.ofCommandInfo { elaborator := `rn.scope, stx := rangeStx r.b0 r.b1 })
-      (below ++ perScope[i]!).toPArray')
-  let trees := (scopes.filter (·.parent < 0)).map fun r => tree r.id scopes.size
+      -- the elaborated term at this start has the site's locals AND the variable itself
+      match RenameRows.ofNameCell r.own, localsOf ((siteById[r.b0]?.map (·.locals)).getD "") with
+      | .ok own, .ok ls =>
+        let (l, _) := lctxOf (ls ++ [own])
+        perScope := perScope.modify i (·.push (mk l (.fvar (FVarId.mk (Name.num `rn ls.length)))))
+      | .error e, _ | _, .error e => return .error s!"{path}:{r.b0}: rn_site own: {e}"
+  -- a scope row's parent has the smaller id, so the last row is built first
+  let mut built : Array (Option Elab.InfoTree) := scopes.map fun _ => none
+  for i in (List.range scopes.size).reverse do
+    let some r := scopes[i]? | continue
+    let c : Elab.CommandContextInfo := { env := env, fileMap := fileMap, mctx := {}, options := r.scope.options, currNamespace := r.scope.ns, openDecls := r.scope.opens, ngen := {} }
+    let below := scopes.foldl (init := (#[] : Array Elab.InfoTree)) fun acc (k : RenameRows.ScopeRow) =>
+      if k.parent == i then match built[k.id]? with | some (some t) => acc.push t | _ => acc else acc
+    built := built.set! i <| some <| .context (.commandCtx c) (.node (.ofCommandInfo { elaborator := `rn.scope, stx := rangeStx r.b0 r.b1 })
+      (below ++ (perScope[i]?.getD #[])).toPArray')
+  let trees := scopes.filterMap fun r => if r.parent < 0 then (built[r.id]?).bind id else none
   -- unrecorded identifiers: reference-slot identifiers whose row says no reference starts there
   let mut unrecorded := #[]
   for cmd in commands do
