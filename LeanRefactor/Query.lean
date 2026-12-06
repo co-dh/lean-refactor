@@ -48,6 +48,15 @@ public def namingModules (dbPath declName : String) : IO (Array String) :=
   Db.queryRows dbPath s!"select distinct module as m from src_ref where name = '{Db.escaped declName}'"
     (·.getObjValAs? String "m" |>.toOption)
 
+/-- The byte ranges of the name literals `` `a.b `` of each module: a literal is no reference, so no row
+    above says which constant it spells; the caller reads the literal from the module's text. -/
+public def literalRanges (dbPath : String) : IO (Std.HashMap String (Array (Nat × Nat))) := do
+  let rows ← Db.queryRows dbPath "select m.name as m, n.b0 as b0, n.b1 as b1 from syntax_node n
+join module m on m.id = n.module join syntax_kind k on k.id = n.kind where k.name = 'Lean.Parser.Term.quotedName'" fun row => do
+    pure (← (row.getObjValAs? String "m").toOption, ← (row.getObjValAs? Nat "b0").toOption,
+      ← (row.getObjValAs? Nat "b1").toOption)
+  return rows.foldl (init := {}) fun map (m, b0, b1) => map.insert m ((map.getD m #[]).push (b0, b1))
+
 /-- Modules with a command inside namespace `ns` or under it, or with `ns` (or one under it) open. -/
 public def scopeModules (dbPath ns : String) : IO (Array String) :=
   Db.queryRows dbPath s!"select distinct module as m from open_ns

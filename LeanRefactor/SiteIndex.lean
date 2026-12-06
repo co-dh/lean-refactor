@@ -143,6 +143,7 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
     ("scope", s!"select cast(id as varchar) sid, cast(parent as varchar) sparent, cast(b0 as varchar) sb0, cast(b1 as varchar) sb1, ns, opens, options from rn_scope where module = '{q}'",
       "cast(sid as bigint)"),
     ("root", SyntaxQuery.nodeSql moduleName SyntaxQuery.rootsCond, "id"),
+    ("quoted", SyntaxQuery.nodeSql moduleName SyntaxQuery.quotedNameCond, "id"),
     ("token", s!"select distinct name, scope from rn_env where module in (select m from c) and what = 'token'", "name, scope")]
   let rows ← decoded path "site" first fun j => do
     some { b0 := ← (← col j "sb0").toNat?, b1 := ← (← col j "sb1").toNat?, what := ← col j "what", name := ← col j "name",
@@ -173,6 +174,9 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
         for loc in info.usages ++ info.definition?.toArray do
           starts := starts.insert (fileMap.lspPosToUtf8Pos loc.range.start).byteIdx
   let mut held : Array Nat := starts.toArray
+  -- a name literal `` `a.b `` is no reference: the command holding one spelling a renamed constant is read too
+  for n in ← decoded path "quoted" first fun j => (SyntaxQuery.nodeOfJson j).toOption do
+    if (Syntax.decodeNameLit (String.Pos.Raw.extract source ⟨n.b0⟩ ⟨n.b1⟩)).any isOld then held := held.push n.b0
   let mut lasts : Std.HashSet String := {}
   let addNames (s : Std.HashSet String) (n : Name) : Std.HashSet String :=
     n.components.foldl (init := s) fun s c => match c with | .str _ x => s.insert x | _ => s

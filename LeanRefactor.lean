@@ -1273,7 +1273,8 @@ private def openQualifyEdits (scan : ScannedFile) : Except String (Array Edit) :
     moves, which is sound only when `old` and `new` share their namespace.
     An entry of an `open`/`export` list (`opener`, its kind) names `old` relative to the opened
     namespace: kept while `old` stays, respelled while `new` is in that namespace, else dropped (the
-    answer `""`; `dropOpenEntries` removes the entry), which `renaming` and `export` cannot be.
+    answer `""`; `dropOpenEntries` removes the entry, or the whole list once it is empty).  A use of
+    the entry's alias (`renaming`, `export`) is itself a site, so it is respelled like any other.
     `recorded`: the info trees recorded the site as `old`, so it needs no resolution to say so. -/
 private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw)
     (old new : Name) (text : String) (survivor := false) (opener : Option SyntaxNodeKind := none)
@@ -1305,9 +1306,6 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw)
     -- A collapse's survivor is another declaration: hiding or opening it changes the scope the
     -- file's other sites were resolved in, so the entry for `old` goes rather than moving to it.
     if n.isPrefixOf new && !survivor then return at_ (new.replacePrefix n .anonymous)
-    unless [``Lean.Parser.Command.openHiding, ``Lean.Parser.Command.openOnly].contains kind do
-      .error s!"`{text}` is listed relative to `{n}` by an `open … renaming` or `export`, and `{new}` \
-        is not in `{n}`; rewrite that entry by hand"
     return ""
   -- A binding site is not resolved: it declares its text inside a prefix — the namespace, or for a
   -- field the structure — which is respelled by its own edit, so `new` is written relative to that.
@@ -1426,6 +1424,11 @@ private def scanFileFor (path moduleName : String) (renames : Array (Name × Nam
                           trees := s.trees, env := s.env, unrecorded := s.unrecorded, patterns := s.patterns,
                           shadowed := s.shadowed, isToken := s.isToken }
 
+/-- The quoted-name nodes `` `a.b `` of `stx` whose literal is exactly `n`. -/
+private partial def nameLiterals (stx : Syntax) (n : Name) : Array Syntax :=
+  (if stx.isOfKind ``Lean.Parser.Term.quotedName && stx[0].isNameLit? == some n then #[stx] else #[]) ++
+    stx.getArgs.flatMap (nameLiterals · n)
+
 /-- Whether `p` sits in a template body — a quotation, notation, macro or elab — which is elaborated
     where it is used, not in its own command's scope. -/
 private def inTemplate (scan : ScannedFile) (p : String.Pos.Raw) : Bool :=
@@ -1504,6 +1507,9 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
       | some (_, ps) => (ps.find? fun p => [``Lean.Parser.Command.openOnly, ``Lean.Parser.Command.openHiding,
           ``Lean.Parser.Command.openRenaming, ``Lean.Parser.Command.export].contains p.getKind).map (·.getKind)
       | none => none
+    -- The `b` of `open N renaming a → b` is the name it introduces; the info trees record it as a use of `a`.
+    if (scan.commands.findSome? (syntaxAt start)).any fun (s, ps) =>
+        ps.head?.any fun p => p.isOfKind ``Lean.Parser.Command.openRenamingItem && p[0].getPos? != s.getPos? then continue
     -- The `f` of `x.f` is a site inside the identifier `x.f`; of `(e).f` and `e |>.f`, the field of a projection.
     let field := match scan.commands.findSome? (syntaxAt start) with
       | some (s, ps) => (s.isIdent && s.getPos?.any (· < start)) ||
@@ -1523,23 +1529,45 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
     match spelled with
     | .ok replacement => unless replacement == text do edits := edits.push { start, stop, line, replacement }
     | .error why => unless failures.contains (line, why) do failures := failures.push (line, why)
+  -- A name literal `` `a.b `` is a `Name` value no scope resolves, so it names the constant only where it
+  -- spells the whole name (`` ``a `` is a reference the info trees recorded, above).
+  for lit in scan.commands.flatMap (nameLiterals · old) do
+    let some r := lit.getRange? | continue
+    edits := edits.push { start := r.start, stop := r.stop, line := (scan.fileMap.toPosition r.start).line, replacement := "`" ++ toString new }
   -- The `c` of a `.c` the info trees recorded is a second, unrecorded identifier inside that site.
   return (dedupeEdits <| edits.filter fun e => !edits.any fun o =>
     o.start ≤ e.start && e.stop ≤ o.stop && !(o.start == e.start && o.stop == e.stop), failures)
 
-/-- A dropped `open N (…)`/`open N hiding …` entry (`spellingFor`'s `""`) takes one separating space
-    with it; once the batch drops every entry of a list, the list and its ` hiding`/` (…)` go too,
-    leaving `open N`, since an empty list does not parse. -/
+/-- A dropped `open N (…)`/`open N hiding …`/`open N renaming a → b`/`export N (…)` entry (`spellingFor`'s
+    `""`) takes one separating space (a `renaming` item, its `, `) with it; once the batch drops every entry
+    of a list, the list and its ` hiding`/` (…)`/` renaming …` go too, leaving `open N`, and an `export` goes
+    whole, since an empty list does not parse.  A `renaming` item is dropped by its source name `a`; the
+    alias `b` is no site (`renameEdits`). -/
 private def dropOpenEntries (scan : ScannedFile) (edits : Array Edit) : Array Edit :=
   let dropped (i : Syntax) := edits.any fun d => d.replacement.isEmpty && i.getPos? == some d.start
   dedupeEdits <| edits.map fun e => Id.run do
     let some (_, ps) := if e.replacement.isEmpty then scan.commands.findSome? (syntaxAt e.start) else none
       | return e
-    let some list := ps.find? fun p =>
-        [``Lean.Parser.Command.openHiding, ``Lean.Parser.Command.openOnly].contains p.getKind
+    let some list := ps.find? fun p => [``Lean.Parser.Command.openHiding, ``Lean.Parser.Command.openOnly,
+        ``Lean.Parser.Command.openRenaming, ``Lean.Parser.Command.export].contains p.getKind
       | return e
-    if (identsIn list).toList.drop 1 |>.all dropped then
-      if let (some s, some t) := (list[0].getTailPos?, list.getTailPos?) then return { e with start := s, stop := t }
+    let ren := list.isOfKind ``Lean.Parser.Command.openRenaming
+    let units := if ren then list[2].getSepArgs else (identsIn list).extract 1
+    let key (u : Syntax) := if ren then u[0] else u
+    if units.all (fun u => dropped (key u)) then
+      if list.isOfKind ``Lean.Parser.Command.export then
+        if let (some s, some t) := (list.getPos?, list.getTailPos?) then
+          let nl := String.Pos.Raw.extract scan.source t ⟨t.byteIdx + 1⟩ == "\n"
+          return { e with start := s, stop := if nl then ⟨t.byteIdx + 1⟩ else t }
+      else if let (some s, some t) := (list[0].getTailPos?, list.getTailPos?) then return { e with start := s, stop := t }
+    if ren then
+      -- the kept items must stay `, `-separated: a dropped item takes the separator after it while a kept
+      -- item follows, else (the last items) everything from the last kept item's end
+      let some i := units.findIdx? fun u => u[0].getPos? == some e.start | return e
+      if (units.extract (i + 1) units.size).any (fun u => !dropped (key u)) then
+        if let (some s, some t) := (units[i]!.getPos?, units[i + 1]!.getPos?) then return { e with start := s, stop := t }
+      else if let some k := (units.extract 0 i).findRev? (fun u => !dropped (key u)) then
+        if let (some s, some t) := (k.getTailPos?, units.back?.bind (·.getTailPos?)) then return { e with start := s, stop := t }
     let s := spacesBefore scan.source e.start
     if s != e.start then return { e with start := s }
     let mut t := e.stop
@@ -1834,6 +1862,10 @@ private def indexedFiles (dbPath pattern : String) (declNames : Array String) : 
   let mut byIndex := #[]
   let mut byText := #[]
   let mut unrowed : Array (String × String) := #[]
+  -- a name literal `` `a.b `` is no reference: a module is named where one of its literals spells a renamed name
+  let literal ← Query.literalRanges dbPath
+  let spellsOld (m source : String) := (literal.getD m #[]).any fun (b0, b1) =>
+    (Syntax.decodeNameLit (String.Pos.Raw.extract source ⟨b0⟩ ⟨b1⟩)).any fun n => declNames.any (parseName · == n)
   for path in matched do
     let covered ← match ← moduleNameOf? path with
       | .ok m => pure (if sources.contains m && (← builtFromSource path) then some m else none)
@@ -1841,7 +1873,7 @@ private def indexedFiles (dbPath pattern : String) (declNames : Array String) : 
     match covered with
     | none => if mentions (← IO.FS.readFile path) then byText := byText.push path
     | some m =>
-      if named.contains m then byIndex := byIndex.push path
+      if named.contains m || (literal.contains m && spellsOld m (← IO.FS.readFile path)) then byIndex := byIndex.push path
       else unrowed := unrowed.push (path, m)
   -- A covered module without syntax rows has no `src_ref`/`open_ns` either: the index cannot speak for it.
   unless unrowed.isEmpty do
@@ -2654,12 +2686,13 @@ private def renameDeclStage (path stagePath : String) (renames : Array Rename) :
     IO.FS.writeFile stagePath updated
     return 0
 
-/-- A failed child's first three nonblank stderr lines, verbatim.  A child writes only its failures
+/-- A failed child's nonblank stderr lines, ALL of them, verbatim: a file with several unspellable
+    sites names every one, so none is found by the next run.  A child writes only its failures
     there, each from the elaborator's message log (`msg.toString`, position included) or a refusal
     of its own, so no text is matched to find "the error"; a child that wrote none is said to have. -/
-private def firstErrors (output : IO.Process.Output) : String :=
+private def allErrors (output : IO.Process.Output) : String :=
   let lines := (output.stderr.splitOn "\n").filter (·.any (!·.isWhitespace))
-  if lines.isEmpty then s!"exit {output.exitCode} and nothing on stderr" else "; ".intercalate (lines.take 3)
+  if lines.isEmpty then s!"exit {output.exitCode} and nothing on stderr" else "; ".intercalate lines
 
 /-- Fork a staging child per file, swap every staged file in at once, and check with ONE capped
     repository build; any failure restores every file.  This is the shape a cross-file edit needs —
@@ -2691,7 +2724,7 @@ private def stagedGlob (pattern description : String)
     else if output.exitCode != 3 then
       IO.eprintln s!"{path}: staging child exited {output.exitCode}"
       failed := true
-      failures := failures.push (path, firstErrors output)
+      failures := failures.push (path, allErrors output)
   let stagedFiles := staged
   if failed then
     dropStagedFiles stagedFiles

@@ -48,6 +48,9 @@ public def nodesOfModule (dbPath moduleName : String) : IO (Array SyntaxRows.Nod
 /-- The condition of the root (command) rows. -/
 public def rootsCond : String := "n.parent < 0"
 
+/-- The condition of the quoted-name rows `` `a.b `` (a name literal; ``` ``a ``` is an identifier). -/
+public def quotedNameCond : String := "k.name = 'Lean.Parser.Term.quotedName'"
+
 /-- The condition of the whole subtrees of `roots` (ids are preorder, so a subtree is `id .. id + nodes - 1`):
     a caller that needs only some commands never loads the others. -/
 public def subtreesCond (roots : Array SyntaxRows.Node) : String :=
