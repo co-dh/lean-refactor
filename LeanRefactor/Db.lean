@@ -459,10 +459,10 @@ private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
 /-- A `duckdb` CLI kept open on pipes for the life of this process, attached to one Quack server: every
     query of this process goes through it, so a process starts one `duckdb` (the extensions and the
     `ATTACH` once), not one per query.  `-bail`: the first error ends the client, so a statement after
-    a failed one never runs; the next query starts a fresh client. -/
+    a failed one never runs; the next query starts a fresh client.  Its stderr is read only after it ended:
+    a thread blocked on that pipe would keep this process from exiting. -/
 private structure Client where
   child : IO.Process.Child ⟨.piped, .piped, .piped⟩
-  err   : Task (Except IO.Error String)
   port  : Nat
   token : String
   seq   : IO.Ref Nat
@@ -473,8 +473,7 @@ private initialize clients : Std.Mutex (Std.HashMap String Client) ← Std.Mutex
 private def spawnClient (info : ServerInfo) : IO Client := do
   let bin ← duckdbBin
   let child ← IO.Process.spawn { cmd := bin, args := #["-no-agent", "-json", "-bail"], env := noProxy, stdin := .piped, stdout := .piped, stderr := .piped }
-  let err ← IO.asTask (prio := .dedicated) child.stderr.readToEnd
-  return { child, err, port := info.port, token := info.token, seq := ← IO.mkRef 0 }
+  return { child, port := info.port, token := info.token, seq := ← IO.mkRef 0 }
 
 /-- The output lines before `line` (the answer to the marker query), `none` when the stream ends first. -/
 private partial def readUntil (h : IO.FS.Handle) (line : String) (acc : String := "") : IO (Option String) := do
@@ -509,7 +508,7 @@ private def ask (c : Client) (init sql : String) (timeoutSecs? : Option Nat) : I
   else ans ← readUntil c.child.stdout line
   if let some out := ans then return (0, out, "")
   let rc ← c.child.wait
-  let err ← IO.ofExcept c.err.get
+  let err ← c.child.stderr.readToEnd
   return (if rc == 0 then 1 else rc, "", err ++ note)
 
 /-- Run `sql` on the server of `info` through this process's client for `dbPath`, starting it if needed:
