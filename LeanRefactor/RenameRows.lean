@@ -264,9 +264,9 @@ public def envRows (mod : Name) (datas : Array ModuleData) : Array String := Id.
 public def foreignKey (mod : Name) : IO String := do
   let path ← findOLean mod
   let h := System.FilePath.mk (path.toString ++ ".hash")
-  if ← h.pathExists then return s!"h:{(← IO.FS.readFile h).trimAscii}"
+  if ← h.pathExists then return s!"v{Db.schemaVersion}:h:{(← IO.FS.readFile h).trimAscii}"
   let md ← path.metadata
-  return s!"m:{md.byteSize}:{md.modified.sec}.{md.modified.nsec}"
+  return s!"v{Db.schemaVersion}:m:{md.byteSize}:{md.modified.sec}.{md.modified.nsec}"
 
 public def readForeign (mod : Name) : IO (Array String × Array String × Array Name) := do
   let (d, _) ← readModuleData (← findOLean mod)

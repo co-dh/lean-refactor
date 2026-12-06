@@ -233,7 +233,7 @@ private def rebuildMixed (stale : Array Module) : IO Bool := do
   return true
 
 /-- The `rn_env` and `rn_closure` rows of every module outside the project that `direct` reaches
-    through imports, read once per `.olean` key (`RenameRows.foreignKey`): the modules the key of
+    through imports, read once per `.olean` key (`RenameRows.foreignKey`, which includes the schema version, so a reader change re-reads): the modules the key of
     `rn_foreign` still matches are followed through their stored `rn_closure` rows and not read.
     The project is the stored `module` rows and `stale`; the SQL deletes what a re-read replaces.
     Returns `(rn_env, rn_closure, rn_foreign, delete SQL)`. -/
