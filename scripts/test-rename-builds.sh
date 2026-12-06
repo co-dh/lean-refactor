@@ -6,7 +6,8 @@
 # under `.lake/build` keeps its bytes and its time (the index database, and the `.nobuild` records
 # lake writes when `--no-build` refuses, are not build artefacts).  (b) `--apply` builds the modules
 # it edited, so (c) a second rename starts from an up-to-date build.  (d) A preview over a stale
-# import stops, names the build command, and builds nothing.
+# import stops, names the build command, and builds nothing.  (e) A module no lib builds is never a
+# `lake build` target: the file importing it fails alone.
 set -e
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d)
@@ -40,6 +41,21 @@ out=$("$root/scripts/lean-refactor" rename N.meet N.inter --uses-only --apply 2>
 echo "$out"
 check "$(cat Fix/C.lean)" 'def g : Nat := inter 3 4 + f'
 check "$(cat Extra/D.lean)" 'def h : Nat := N.inter 5 6 + g'
+
+# (e) A file outside every lib importing another outside every lib: no lib builds `Extra.F`, so it is
+# never handed to `lake build`; E fails alone, naming itself, and D is still renamed.
+printf 'def k : Nat := 1\n' > Extra/F.lean
+printf 'import Fix.A\nimport Extra.F\n\ndef e : Nat := N.inter 7 8 + k\n' > Extra/E.lean
+before=$(snapshot)
+if out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only 2>&1); then
+  echo "$out"; echo "test-rename-builds: a preview over Extra/E.lean, which cannot elaborate, exited 0"; fail=1
+fi
+echo "$out"
+check "$out" 'Extra/E.lean:1:0: error'
+check "$out" 'Extra/D.lean:4: "N.inter" -> "N.meet"'
+case "$out" in *'unknown target'*) echo "test-rename-builds: Extra.F was handed to lake build"; fail=1 ;; esac
+[ "$(snapshot)" = "$before" ] || { echo "test-rename-builds: the preview over E changed .lake/build"; fail=1; }
+rm Extra/E.lean Extra/F.lean
 
 echo '-- edited, not built' >> Fix/A.lean
 before=$(snapshot)
