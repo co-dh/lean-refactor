@@ -457,21 +457,26 @@ public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
       let mut unbuilt := #[]
       let mut reExtracted := 0
       let mut dropped := 0
+      let mut reExtractedNames : Std.HashSet String := {}
       for me in allPkgs do
         let dir := dirOf repo me
         let label := (me.map toString).getD "."
-        unless ← (dir / Db.buildDir).isDir do
-          let stored ← storedModules dbPath fun source => packageOf packages source == me
-          unless stored.isEmpty do
-            unbuilt := unbuilt.push s!"{label}: not built ({dir / Db.buildDir} missing), so none of its \
-              {stored.size} indexed module(s) can be checked; build it with `lake -d {dir} build`"
-          continue
+        unless ← (dir / Db.buildDir).isDir do continue
         let (scanned, _, removed, _) ← compare dbPath dir packages me
         if let some msg ← unbuiltMessage dir label scanned built then unbuilt := unbuilt.push msg
+        for m in scanned do reExtractedNames := reExtractedNames.insert m.name
         if scanned.isEmpty && removed.isEmpty then continue
         refreshOne dbPath repo self lakeArgs packages me log (full := true)
         reExtracted := reExtracted + scanned.size
         dropped := dropped + removed.size
+      let allStored ← storedModules dbPath (fun _ => true)
+      let leftovers := allStored.fold (fun acc name _ =>
+        if reExtractedNames.contains name then acc else acc.push name) #[]
+      unless leftovers.isEmpty do
+        Db.exec dbPath ("begin;\n" ++ deletePartitionsSql leftovers ++ "commit;\n")
+        Db.checkpoint dbPath
+        dropped := dropped + leftovers.size
+        log s!"full index: dropped {leftovers.size} module(s) not re-extracted in this run"
       reportUnbuilt unbuilt strict log
       return (reExtracted, dropped)
     else
