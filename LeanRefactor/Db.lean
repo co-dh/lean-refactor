@@ -63,17 +63,14 @@ public def Repo.fromHere (r : Repo) (path : String) : String :=
 /-- `Repo.here` of the current directory, for the queries that hand sources to path-facing callers. -/
 public def localizer : IO (String → String) := return (← locate).here
 
-/-- Run `act` holding `<db>.lock` exclusively; fails immediately naming the holder if locked. -/
+/-- Run `act` holding `<db>.lock` exclusively: writers queue on the lock and record their PID,
+    while readers open `<db>` read-only and never need the lock thanks to atomic rename publishing. -/
 public def withIndexLock (r : Repo) (act : IO α) : IO α := do
   IO.FS.createDirAll (r.root / ".lake/build")
   let lockPath : System.FilePath := r.db ++ ".lock"
   let _ ← IO.FS.Handle.mk lockPath .append
   let h ← IO.FS.Handle.mk lockPath .readWrite
-  unless ← h.tryLock do
-    let holder ← try pure (← IO.FS.readFile lockPath).trimAscii.toString
-      catch e => pure s!"(holder unreadable: {e})"
-    let who := if holder.isEmpty then "another index process" else holder
-    throw <| IO.userError s!"cannot refresh index {r.db}: {who} already holds {lockPath}"
+  h.lock
   try
     h.rewind
     h.truncate
