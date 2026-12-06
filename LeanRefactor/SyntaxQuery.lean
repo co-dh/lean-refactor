@@ -23,38 +23,36 @@ public def nodesOfRows (rows : Array String) : Array SyntaxRows.Node :=
         | _, _, _, _, _, _ => none
     | _ => none
 
-/-- The `syntax_node` rows of `moduleName` satisfying `cond` (SQL over `n`), in id order.  A row that
-    does not decode is an error naming it, never a dropped node. -/
+/-- The select of the `syntax_node` rows of `moduleName` satisfying `cond` (SQL over `n`), unordered. -/
+public def nodeSql (moduleName cond : String) : String :=
+  s!"select n.id as id, n.parent as parent, k.name as kind, n.b0 as b0, n.b1 as b1,
+            n.hash as hash, n.nodes as nodes
+     from syntax_node n join module m on m.id = n.module join syntax_kind k on k.id = n.kind
+     where m.name = '{Db.escaped moduleName}' and {cond}"
+
+/-- One row of `nodeSql`; a row that does not decode is an error naming it, never a dropped node. -/
+public def nodeOfJson (row : Json) : Except String SyntaxRows.Node := do
+  let get {α} [Lean.FromJson α] (c : String) : Except String α :=
+    (row.getObjValAs? α c).mapError fun e => s!"syntax_node row {row.compress}: column {c}: {e}"
+  return SyntaxRows.Node.mk (← get "id") (← get "parent") (← get "kind") (← get "b0") (← get "b1")
+    (← get (α := Nat) "hash").toUInt64 (← get "nodes")
+
 private def nodesWhere (dbPath moduleName cond : String) : IO (Array SyntaxRows.Node) := do
-  let m := Db.escaped moduleName
-  let j ← Db.query dbPath
-    s!"select n.id as id, n.parent as parent, k.name as kind, n.b0 as b0, n.b1 as b1,
-              n.hash as hash, n.nodes as nodes
-       from syntax_node n join module m on m.id = n.module join syntax_kind k on k.id = n.kind
-       where m.name = '{m}' and {cond} order by n.id"
-  let .arr rows := j | return #[]
-  rows.mapM fun row => do
-    let get {α} [Lean.FromJson α] (c : String) : IO α := match row.getObjValAs? α c with
-      | .ok v => pure v
-      | .error e => throw <| IO.userError s!"syntax_node row of {moduleName}: column {c}: {e}"
-    return SyntaxRows.Node.mk (← get "id") (← get "parent") (← get "kind") (← get "b0") (← get "b1")
-      (← get (α := Nat) "hash").toUInt64 (← get "nodes")
+  let .arr rows ← Db.query dbPath s!"{nodeSql moduleName cond} order by n.id" | return #[]
+  rows.mapM fun row => IO.ofExcept (nodeOfJson row)
 
 /-- Every `syntax_node` row of `moduleName`, in id order; empty for a module the index has never seen. -/
 public def nodesOfModule (dbPath moduleName : String) : IO (Array SyntaxRows.Node) :=
   nodesWhere dbPath moduleName "true"
 
-/-- The root (command) rows of `moduleName`, in id order.  An empty result is a module the index has
-    never seen — never built — and the caller decides what that means. -/
-public def rootsOfModule (dbPath moduleName : String) : IO (Array SyntaxRows.Node) :=
-  nodesWhere dbPath moduleName "n.parent < 0"
+/-- The condition of the root (command) rows. -/
+public def rootsCond : String := "n.parent < 0"
 
-/-- The rows of the whole subtrees of `roots` (ids are preorder, so a subtree is `id .. id + nodes - 1`):
+/-- The condition of the whole subtrees of `roots` (ids are preorder, so a subtree is `id .. id + nodes - 1`):
     a caller that needs only some commands never loads the others. -/
-public def subtreesOf (dbPath moduleName : String) (roots : Array SyntaxRows.Node) : IO (Array SyntaxRows.Node) := do
-  if roots.isEmpty then return #[]
+public def subtreesCond (roots : Array SyntaxRows.Node) : String :=
   let spans := ", ".intercalate (roots.toList.map fun r => s!"({r.id}, {r.id + r.nodes - 1})")
-  nodesWhere dbPath moduleName s!"exists (select 1 from (values {spans}) v(lo, hi) where n.id between v.lo and v.hi)"
+  s!"exists (select 1 from (values {spans}) v(lo, hi) where n.id between v.lo and v.hi)"
 
 /-- The tree of a module the index cannot answer for, by elaborating it in THIS process: the
     elaboration is the expensive part, and the caller has already decided it cannot be skipped. -/
