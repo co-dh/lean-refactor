@@ -50,6 +50,13 @@ before=$(q "select count(*) from rn_env")
 "$root/scripts/lean-refactor" index >/dev/null
 check "a second index keeps rn_env" "$(q "select count(*) from rn_env")" "$before"
 
+# the elaborating scan is the oracle: the same preview from the rows (default) and from elaboration
+pv() { "$root/scripts/lean-refactor" "$@" 2>&1 | grep -v -e '^cap:' -e '^staged ' -e '^\.: index refreshed'; }
+a=$(pv rename N.inter N.meet --uses-only --in 'Repro/**.lean'); b=$(LEAN_REFACTOR_FORCE_ELAB=1 pv rename N.inter N.meet --uses-only --in 'Repro/**.lean')
+check "rename preview from the rows equals the elaborated one" "$a" "$b"
+a=$(pv collapse N.inter Min.min --in 'Repro/**.lean'); b=$(LEAN_REFACTOR_FORCE_ELAB=1 pv collapse N.inter Min.min --in 'Repro/**.lean')
+check "collapse preview from the rows equals the elaborated one" "$a" "$b"
+
 if [ "$fail" = 0 ]; then
   echo "test-rename-rows: PASS"
 else
