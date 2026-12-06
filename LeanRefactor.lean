@@ -2847,7 +2847,7 @@ private def eqnEdit (scan : ScannedFile) (old new : Name) (id : Syntax) : Except
   return some { start := r.start, stop, line := (scan.fileMap.toPosition r.start).line, replacement }
 
 /-- Stage one file of a collapse.  Exit 3 means the file names `declName` nowhere. -/
-private def collapseStage (path stagePath declName replacement : String) (dropCallArg? : Option Nat) :
+private def collapseStage (path stagePath declName replacement : String) (away : Bool) (dropCallArg? : Option Nat) :
     IO UInt32 := do
   let some moduleName ← okOr "" (← moduleNameOf? path) | return 2
   let scan ← match ← scanFileFor path moduleName #[(parseName declName, parseName replacement)] with
@@ -2864,11 +2864,11 @@ private def collapseStage (path stagePath declName replacement : String) (dropCa
     let some ((s, e), _) ← okOr s!"{path}: " (declarationSite scan.source scan.commands declName) | return 1
     span? := some (s, e)
     edits := edits.push { start := s, stop := e, line := (scan.fileMap.toPosition s).line }
-  -- What `declName` is, read from the environment of the request's own scope, decides whether the
-  -- request goes (`unfoldsAway`) or names the survivor: the `uses` edits respell it, `eqnEdit` its equation lemmas.
+  -- What `declName` is (`declUnfoldsAway`, read once by the parent) decides whether the
+  -- request goes or names the survivor: the `uses` edits respell it, `eqnEdit` its equation lemmas.
   let old := parseName declName
   let isOld (id : Syntax) := id.isIdent && id.getRange?.any fun r => (commandCtxAt? scan.trees r.start).any
-    fun c => namesOld c old id.getId && unfoldsAway c.env old
+    fun c => away && namesOld c old id.getId
   let drops := scan.commands.flatMap (unfoldRequests scan.source isOld)
   for id in scan.commands.flatMap identsIn do
     let inside := (drops ++ span?.toArray).any fun (s, e) => id.getRange?.any fun r => s ≤ r.start && r.stop ≤ e
@@ -2897,19 +2897,27 @@ private def collapseStage (path stagePath declName replacement : String) (dropCa
   IO.FS.writeFile stagePath (applyEdits scan.source selected)
   return 0
 
+/-- Whether `declName`'s unfold requests go (`unfoldsAway`), read from the environment its declaring
+    module leaves: the index's scope environment holds names only, not kinds or reducibility. -/
+private def declUnfoldsAway (dbPath declName : String) : IO Bool := do
+  let some (m, _) := (← Query.declaringModules dbPath declName)[0]?
+    | throw <| IO.userError s!"collapse: `{declName}` is declared in no module of the index"
+  initSearchPath (← findSysroot) (← targetSearchPath)
+  return unfoldsAway (← importModules #[{ module := parseName m }] {}) (parseName declName)
+
 private def collapseGlob (pattern declName replacement : String) (dropCallArg? : Option Nat)
     (apply : Bool) : IO UInt32 := do
   -- `d` is deleted: a module edited since its build is read through an elaboration that lacks the
   -- edit, so the collapse stops (the index has said which module and the `lake build` that fixes it).
-  let dbPath? ← refreshedIndex? (strict := true)
-  if dbPath?.isNone then
-    IO.eprintln s!"collapse stopped: it needs the index of a fully built repository; build it with `lake build` and rerun"
-    return 1
+  let some dbPath ← refreshedIndex? (strict := true)
+    | IO.eprintln "collapse stopped: it needs the index of a fully built repository; build it with `lake build` and rerun"
+      return 1
+  let away := if ← declUnfoldsAway dbPath declName then "away" else "names"
   let status ← stagedGlob pattern s!"collapsed `{declName}` into `{replacement}`"
-    (fun path stage => spawnSelf (#["collapse-stage", path, stage, declName, replacement] ++
+    (fun path stage => spawnSelf (#["collapse-stage", path, stage, declName, replacement, away] ++
       (dropCallArg?.map (#[toString ·])).getD #[])) apply
-    (selection? := some (← useSelection dbPath? pattern #[declName]))
-  if let some dbPath := dbPath? then warnSilentDependents dbPath declName
+    (selection? := some (← useSelection (some dbPath) pattern #[declName]))
+  warnSilentDependents dbPath declName
   return status
 
 /-- The command tree of a file the index cannot answer for, from a `syntax-rows` child — the same
@@ -5977,12 +5985,12 @@ def main (args : List String) : IO UInt32 := do
       match parseRenames rest with
       | .error message => IO.eprintln message; return 2
       | .ok renames => return ← renameReferences path moduleName renames apply inPattern?
-  | ["collapse-stage", path, stagePath, declName, replacement] =>
-      return ← collapseStage path stagePath declName replacement none
-  | ["collapse-stage", path, stagePath, declName, replacement, argIndex] =>
+  | ["collapse-stage", path, stagePath, declName, replacement, away] =>
+      return ← collapseStage path stagePath declName replacement (away == "away") none
+  | ["collapse-stage", path, stagePath, declName, replacement, away, argIndex] =>
       let some n := argIndex.toNat?
         | IO.eprintln s!"collapse-stage: `{argIndex}` is not an argument index"; return 2
-      return ← collapseStage path stagePath declName replacement (some n)
+      return ← collapseStage path stagePath declName replacement (away == "away") (some n)
   | "rename-decl-stage" :: path :: stagePath :: pairs =>
       match parseRenames pairs with
       | .error message => IO.eprintln message; return 2

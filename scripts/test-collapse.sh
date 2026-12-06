@@ -66,11 +66,23 @@ check "$use" 'by simp only [leRel, Nat.le_refl]'
 check "$use" 'theorem aAt (a b : Nat) (h : leRel a b) : leRel a b := by
   simp [leRel] at h'
 absent "$use" 'leqA'
-absent "$use" 'unfold leRel'
-absent "$use" 'dsimp only'
-absent "$use" 'rw [leRel]'
-absent "$use" 'simp only [leRel] at h'
 absent "$use" 'simp only []'
+# each emptied request leaves the proof's remaining tactic and no tactic that rewrites nothing
+check "$use" 'theorem aEmpty (a : Nat) : leRel a a := by
+
+  exact leRel_refl a'
+check "$use" 'theorem aUnfold (a : Nat) : leRel a a := by
+
+  exact leRel_refl a'
+check "$use" 'theorem aRw (a : Nat) : leRel a a := by
+
+  exact leRel_refl a'
+check "$use" 'theorem aDsimp (a : Nat) : leRel a a := by
+
+  exact leRel_refl a'
+check "$use" 'theorem aAtOnly (a b : Nat) (h : leRel a b) : leRel a b := by
+
+  exact h'
 
 # --- theorem: requests name the survivor
 fresh
