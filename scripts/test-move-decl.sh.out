@@ -1,0 +1,15 @@
+cap: profile in /data/tmp/perf/lake-1206-183456-3656031.data
+cap: peak RSS 476 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183457-3656101.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183457-3656097.data
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+cap: peak RSS 570 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor move-decl Fix/Moved.lean Fix.Pt Fix.Pt.sw Fix.instInhabitedPt --apply)
+Fix/Base.lean:3: move `Fix.Pt` → Fix/Moved.lean
+Fix/Base.lean:6: move `Fix.Pt.sw` → Fix/Moved.lean
+Fix/Base.lean:8: move `Fix.instInhabitedPt` → Fix/Moved.lean
+Fix/Use.lean: import [Fix.Moved]
+Fix/Base.lean: import [Fix.Moved]
+moved 3 declaration(s); building [Fix.Moved] and then the capped repository...
+destination and whole-repository builds passed after the move
+test-move-decl: PASS

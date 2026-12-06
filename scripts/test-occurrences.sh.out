@@ -1,0 +1,35 @@
+cap: profile in /data/tmp/perf/lake-1206-183522-3724983.data
+cap: peak RSS 477 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183523-3725060.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183523-3725056.data
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+rename declaration: `Fix.Q` to `Fix.Qbook`
+staging 2 of 2 file(s) matching `**.lean`: 2 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 2 file(s) on 12 worker(s) in 313 ms
+Fix/Use.lean:17: "Q" -> "Qbook"
+Fix/Use.lean:18: "Q" -> "Qbook"
+Fix/Use.lean:19: "Q" -> "Qbook"
+Fix/Use.lean:20: "Fix.Q" -> "Fix.Qbook"
+Fix/Base.lean:7: "Q" -> "Qbook"
+✔ [2/6] Built Fix.Base (91ms)
+✔ [4/6] Built Fix.Use (94ms)
+Build completed successfully (6 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183527-3731355.data
+cap: peak RSS 477 MB (largest sampled: no process lived through a 1 s sample)
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+repository build in 1143 ms
+renamed `Fix.Q` to `Fix.Qbook`: 2 file(s); build passed
+index refreshed for the rebuilt modules in 1579 ms
+cap: peak RSS 477 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor rename Fix.Q Fix.Qbook --apply)
+cap: profile in /data/tmp/perf/lake-1206-183530-3734671.data
+cap: peak RSS 119 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183530-3734667.data
+Fix.cost: 4 resolved use(s) in Fix.Use; parsed 15 command(s)
+skipped: line 13: the use is not the function of an application
+line 8: remove "(cost tc)"
+line 9: remove "tc "
+line 10: remove "(cost id)"
+applied 3 edit(s) to Fix/Use.lean
+cap: peak RSS 473 MB (largest sampled: no process lived through a 1 s sample)
+test-occurrences: PASS

@@ -1,0 +1,17 @@
+cap: profile in /data/tmp/perf/lake-1206-183450-3633859.data
+cap: peak RSS 470 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183450-3635645.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183451-3635633.data
+cap: peak RSS 459 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor index --full)
+cap: profile in /data/tmp/perf/lake-1206-183454-3652669.data
+cap: peak RSS 119 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183454-3652663.data
+cap: peak RSS 457 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor inspect-file Fix/Base.lean Fix.Base Fix.CL.foo)
+Fix.CL.foo: 1 resolved use(s) in Fix.Base; parsed 5 command(s)
+7:34	Fix.CL.baz
+  Lean.Parser.Term.app → Lean.Parser.Command.declValSimple → Lean.Parser.Command.theorem → Lean.Parser.Command.declaration
+Fix.CL.foo: 1 resolved use(s) in Fix.Other; parsed 5 command(s)
+9:34	Fix.GD.bar
+  Lean.Parser.Term.app → Lean.Parser.Command.declValSimple → Lean.Parser.Command.theorem → Lean.Parser.Command.declaration
+test-inspect: PASS

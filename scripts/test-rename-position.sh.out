@@ -1,0 +1,25 @@
+cap: profile in /data/tmp/perf/lake-1206-183639-3909516.data
+cap: peak RSS 477 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183639-3909594.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183640-3909590.data
+cap: peak RSS 473 MB (largest sampled: no process lived through a 1 s sample)
+rename declaration: `Shape.gen` to `Shape.mk1`
+Fix/Use.lean: 4 use(s) in term position, 4 in pattern position
+Fix/Use.lean:4: "Shape.gen" -> "Shape.mk1"
+Fix/Use.lean:5: "gen" -> "mk1"
+Fix/Use.lean:5: ".gen" -> ".mk1"
+Fix/Use.lean:10: "gen" -> "mk1"
+preview only; pass --apply to write
+cap: profile in /data/tmp/perf/lake-1206-183641-3909763.data
+cap: peak RSS 119 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183641-3909759.data
+cap: peak RSS 472 MB (largest sampled: no process lived through a 1 s sample)
+rename declaration: `Shape.gen` to `Shape.gen3`
+Fix/Use.lean: 4 use(s) in term position, 4 in pattern position
+Fix/Use.lean:7: "gen" -> "gen3"
+Fix/Use.lean:10: "Shape.gen" -> "Shape.gen3"
+Fix/Use.lean:13: ".gen" -> ".gen3"
+Fix/Use.lean:15: "gen" -> "gen3"
+preview only; pass --apply to write
+test-rename-position: PASS

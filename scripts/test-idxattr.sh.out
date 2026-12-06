@@ -1,0 +1,39 @@
+cap: profile in /data/tmp/perf/lake-1206-183427-3522536.data
+cap: peak RSS 484 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183427-3523785.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183427-3523775.data
+cap: peak RSS 480 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor index --full)
+cap: profile in /data/tmp/perf/lake-1206-183431-3544966.data
+cap: peak RSS 116 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183431-3544950.data
+cap: peak RSS 108 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183433-3552541.data
+cap: peak RSS 117 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183433-3552530.data
+cap: peak RSS 110 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183434-3559784.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183435-3559772.data
+cap: peak RSS 109 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183436-3567086.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183436-3567075.data
+cap: peak RSS 109 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183437-3574375.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183438-3574360.data
+cap: peak RSS 111 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183439-3581060.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183439-3581048.data
+cap: peak RSS 109 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183440-3588708.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183441-3588698.data
+cap: peak RSS 110 MB (largest sampled: no process lived through a 1 s sample)
+test-idxattr: PASS
+cap: profile in /data/tmp/perf/lake-1206-183442-3596086.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183442-3596074.data
+cap: peak RSS 107 MB (largest sampled: no process lived through a 1 s sample)

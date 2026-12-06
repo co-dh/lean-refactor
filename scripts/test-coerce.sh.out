@@ -1,0 +1,83 @@
+cap: profile in /data/tmp/perf/lake-1206-183227-3241545.data
+cap: peak RSS 481 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183227-3242560.data
+cap: peak RSS 1296 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /data/tmp/lr-hiding/LeanRefactor.lean -o /data/tmp/lr-hiding/.lake/build/lib/lean/LeanRefactor.olean -i /data/tmp/lr-hiding/.lake/build/lib/lean/LeanRefactor.ilean -c /data/tmp/lr-hiding/.lake/build/ir/LeanRefactor.c --setup /data/tmp/lr-hiding/.lake/build/ir/LeanRefactor.setup.json --json)
+cap: profile in /data/tmp/perf/lake-1206-183256-3242552.data
+cap: peak RSS 485 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor coerce-stage Fix/Other.lean Fix/Other.lean.rename-stage Nat USize Nat.toUSize USize Nat USize.toNat)
+Fix/Base.lean: no conversion site
+Fix/Use.lean: coerce: 7 site(s) in 6 edit(s), 6 kept, 0 dropped by the error check, 0 in macro expansions, 0 ambiguous
+Fix/Use.lean:3: "n" -> "n.toUSize"
+Fix/Use.lean:4: "v.count" -> "v.count.toNat"
+Fix/Use.lean:5: "take n" -> "(take n).toUSize"
+Fix/Use.lean:6: "v.count" -> "v.count.toNat"
+Fix/Use.lean:7: "n" -> "n.toUSize"
+Fix/Use.lean:8: "(take (size (mk n)))" -> "(take (size (mk n.toUSize))).toUSize"
+Fix/Other.lean:5:37: a Nat → USize site in a macro or notation expansion, with no source range of its own; not rewritten
+Fix/Other.lean: coerce: 2 site(s) in 2 edit(s), 2 kept, 0 dropped by the error check, 1 in macro expansions, 0 ambiguous
+Fix/Other.lean:5:37: error remains, as before the rewrite: Fix/Other.lean:5:37: error: Application type mismatch: The argument
+Fix/Other.lean:6:23: error remains, as before the rewrite: Fix/Other.lean:6:23: error: Type mismatch
+Fix/Other.lean:7: "n" -> "n.toUSize"
+Fix/Other.lean:8: "SEVEN" -> "(SEVEN).toUSize"
+Fix/Index.lean:6: `i` meets USize only beside another USize operand of GT.gt; which side converts is no parameter's decision, not rewritten
+Fix/Index.lean: no conversion site
+Fix/Down.lean: not elaborated: it imports Fix.Use, which has rewrites that only --apply writes
+preview only; pass --apply to write
+cap: profile in /data/tmp/perf/lake-1206-183259-3311443.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183259-3311435.data
+✖ [4/5] Building Fix.Other (144ms)
+trace: .> LEAN_PATH=/tmp/test-coerce.aRvDfU/.lake/build/lib/lean /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /tmp/test-coerce.aRvDfU/Fix/Other.lean -o /tmp/test-coerce.aRvDfU/.lake/build/lib/lean/Fix/Other.olean -i /tmp/test-coerce.aRvDfU/.lake/build/lib/lean/Fix/Other.ilean -c /tmp/test-coerce.aRvDfU/.lake/build/ir/Fix/Other.c --setup /tmp/test-coerce.aRvDfU/.lake/build/ir/Fix/Other.setup.json --json
+error: Fix/Other.lean:5:37: Application type mismatch: The argument
+  take n
+has type
+  Nat
+but is expected to have type
+  USize
+in the application
+  MK n
+error: Fix/Other.lean:6:23: Type mismatch
+  "oops"
+has type
+  String
+but is expected to have type
+  Nat
+Some required targets logged failures:
+- Fix.Other
+cap: profile in /data/tmp/perf/lake-1206-183304-3322162.data
+error: build failed
+cap: peak RSS 466 MB (largest sampled: no process lived through a 1 s sample)
+Fix/Other.lean: `lake build Fix.Other` failed after the rewrite; its importers wait
+✖ [4/5] Building Fix.Index (147ms)
+trace: .> LEAN_PATH=/tmp/test-coerce.aRvDfU/.lake/build/lib/lean /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /tmp/test-coerce.aRvDfU/Fix/Index.lean -o /tmp/test-coerce.aRvDfU/.lake/build/lib/lean/Fix/Index.olean -i /tmp/test-coerce.aRvDfU/.lake/build/lib/lean/Fix/Index.ilean -c /tmp/test-coerce.aRvDfU/.lake/build/ir/Fix/Index.c --setup /tmp/test-coerce.aRvDfU/.lake/build/ir/Fix/Index.setup.json --json
+error: Fix/Index.lean:6:67: Type mismatch
+  i
+has type
+  Nat
+but is expected to have type
+  USize
+Some required targets logged failures:
+- Fix.Index
+cap: profile in /data/tmp/perf/lake-1206-183305-3324294.data
+error: build failed
+cap: peak RSS 461 MB (largest sampled: no process lived through a 1 s sample)
+Fix/Index.lean: `lake build Fix.Index` failed after the rewrite; its importers wait
+Fix/Base.lean: no conversion site
+Fix/Use.lean: coerce: 7 site(s) in 6 edit(s), 6 kept, 0 dropped by the error check, 0 in macro expansions, 0 ambiguous
+Fix/Use.lean:3: "n" -> "n.toUSize"
+Fix/Use.lean:4: "v.count" -> "v.count.toNat"
+Fix/Use.lean:5: "take n" -> "(take n).toUSize"
+Fix/Use.lean:6: "v.count" -> "v.count.toNat"
+Fix/Use.lean:7: "n" -> "n.toUSize"
+Fix/Use.lean:8: "(take (size (mk n)))" -> "(take (size (mk n.toUSize))).toUSize"
+Fix/Other.lean:5:37: a Nat → USize site in a macro or notation expansion, with no source range of its own; not rewritten
+Fix/Other.lean: coerce: 2 site(s) in 2 edit(s), 2 kept, 0 dropped by the error check, 1 in macro expansions, 0 ambiguous
+Fix/Other.lean:5:37: error remains, as before the rewrite: Fix/Other.lean:5:37: error: Application type mismatch: The argument
+Fix/Other.lean:6:23: error remains, as before the rewrite: Fix/Other.lean:6:23: error: Type mismatch
+Fix/Other.lean:7: "n" -> "n.toUSize"
+Fix/Other.lean:8: "SEVEN" -> "(SEVEN).toUSize"
+Fix/Index.lean:6: `i` meets USize only beside another USize operand of GT.gt; which side converts is no parameter's decision, not rewritten
+Fix/Index.lean: no conversion site
+Fix/Down.lean: coerce: 1 site(s) in 1 edit(s), 1 kept, 0 dropped by the error check, 0 in macro expansions, 0 ambiguous
+Fix/Down.lean:3: "(natArg n).count" -> "(natArg n).count.toNat"
+cap: peak RSS 486 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor coerce Nat USize Nat.toUSize USize Nat USize.toNat --apply)
+test-coerce: PASS

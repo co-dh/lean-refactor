@@ -1,0 +1,22 @@
+cap: profile in /data/tmp/perf/lake-1206-183808-4044798.data
+cap: peak RSS 478 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183808-4044868.data
+cap: peak RSS 119 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183808-4044864.data
+✖ [4/5] Building Fix.Red (79ms)
+trace: .> LEAN_PATH=/tmp/test-retype-red.fnky9j/.lake/build/lib/lean /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /tmp/test-retype-red.fnky9j/Fix/Red.lean -o /tmp/test-retype-red.fnky9j/.lake/build/lib/lean/Fix/Red.olean -i /tmp/test-retype-red.fnky9j/.lake/build/lib/lean/Fix/Red.ilean -c /tmp/test-retype-red.fnky9j/.lake/build/ir/Fix/Red.c --setup /tmp/test-retype-red.fnky9j/.lake/build/ir/Fix/Red.setup.json --json
+error: Fix/Red.lean:6:17: Type mismatch
+  "not a number"
+has type
+  String
+but is expected to have type
+  Nat
+Some required targets logged failures:
+- Fix.Red
+cap: profile in /data/tmp/perf/lake-1206-183808-4044950.data
+error: build failed
+cap: peak RSS 462 MB (largest sampled: no process lived through a 1 s sample)
+Fix/Imp.lean: imports Fix.Red, which does not build
+stopped: Fix.Red does not build; fix it (`lake build Fix.Red`) before rerunning, no importer of it was edited
+cap: peak RSS 462 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor retype Nat USize --apply --in Fix/Imp.lean)
+test-retype-red: PASS

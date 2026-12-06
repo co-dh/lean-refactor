@@ -1,0 +1,175 @@
+cap: profile in /data/tmp/perf/lake-1206-183835-4048326.data
+⚠ [4/6] Built Fix.Use (116ms)
+warning: Fix/Use.lean:59:31: Variable name `h` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Fix/Use.lean:108:35: This simp argument is unused:
+  step
+
+Hint: Omit it from the simp argument list.
+  [apply] simp
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+cap: peak RSS 486 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183836-4048416.data
+cap: peak RSS 478 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183836-4048467.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183836-4048463.data
+✖ [4/6] Building Fix.Use
+error: target is out-of-date and needs to be rebuilt
+Some required targets logged failures:
+- Fix.Use
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+cap: peak RSS 490 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor unwrap-stage Fix/Use.lean Fix.Ops.step Fix/Use.lean.rename-stage)
+staging 1 of 1 file(s) matching `Fix/Use.lean`: 1 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 1 file(s) on 12 worker(s) in 376 ms
+Fix/Use.lean:37:15: unrecognised, left as is: the call sits inside `Lean.Parser.Term.doLetElse`
+Fix/Use.lean:106:30: unrecognised, left as is: the call sits inside `Lean.Parser.Term.proj`
+Fix/Use.lean: mention, no rewrite (1): Fix/Use.lean:108:35
+Fix/Use.lean:73:78: error after the rewrite: Fix/Use.lean:73:78: error: Application type mismatch: The argument
+Fix/Use.lean: 1 rewrite(s) in the command(s) holding those errors dropped
+Fix/Use.lean: unwrap `Fix.Ops.step`: 19 recognised, 18 rewritten, 1 dropped by the error check, 1 mention(s), 2 unrecognised
+Fix/Use.lean:37:6: error remains, as before the rewrite: Fix/Use.lean:37:6: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:41:6: error remains, as before the rewrite: Fix/Use.lean:41:6: error: Type mismatch
+Fix/Use.lean:45:6: error remains, as before the rewrite: Fix/Use.lean:45:6: error: Type mismatch
+Fix/Use.lean:50:10: error remains, as before the rewrite: Fix/Use.lean:50:10: error: Type mismatch
+Fix/Use.lean:54:10: error remains, as before the rewrite: Fix/Use.lean:54:10: error: Type mismatch
+Fix/Use.lean:67:38: error remains, as before the rewrite: Fix/Use.lean:67:38: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:73:45: error remains, as before the rewrite: Fix/Use.lean:73:45: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:77:4: error remains, as before the rewrite: Fix/Use.lean:77:4: error: Type mismatch
+Fix/Use.lean:105:41: error remains, as before the rewrite: Fix/Use.lean:105:41: error(lean.invalidField): Invalid field `toBool`: The environment does not contain `Nat.toBool`, so it is not possible to project the field `toBool` from an expression
+Fix/Use.lean:7: "←" -> ":="
+Fix/Use.lean:11: "←" -> ":="
+Fix/Use.lean:15: "step a 3" -> "pure (step a 3)"
+Fix/Use.lean:18: "←" -> ":="
+Fix/Use.lean:22: "←" -> ":="
+Fix/Use.lean:26: "←" -> ":="
+Fix/Use.lean:33: "←" -> ":="
+Fix/Use.lean:57: ".ok a" -> "a"
+Fix/Use.lean:59: "Except.ok (a + 1)" -> "(a + 1)"
+Fix/Use.lean:61: "pure (a + 2)" -> "(a + 2)"
+Fix/Use.lean:71: ".ok r" -> "r"
+Fix/Use.lean:71: "\n  | .error _ => 0" -> ""
+Fix/Use.lean:81: "step a 13" -> "pure (step a 13)"
+Fix/Use.lean:85: "step y 14" -> "pure (step y 14)"
+Fix/Use.lean:89: "step a 15" -> "pure (step a 15)"
+Fix/Use.lean:93: "step a 16" -> "pure (step a 16)"
+Fix/Use.lean:95: "step a 17" -> "pure (step a 17)"
+Fix/Use.lean:97: "(step a 18)" -> "(pure (step a 18))"
+Fix/Use.lean:102: "step a 19" -> "pure (step a 19)"
+preview only; pass --apply to write
+cap: profile in /data/tmp/perf/lake-1206-183841-4053549.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183842-4053545.data
+✖ [4/6] Building Fix.Use
+error: target is out-of-date and needs to be rebuilt
+Some required targets logged failures:
+- Fix.Use
+staging 1 of 1 file(s) matching `Fix/Use.lean`: 1 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 1 file(s) on 12 worker(s) in 383 ms
+Fix/Use.lean:37:15: unrecognised, left as is: the call sits inside `Lean.Parser.Term.doLetElse`
+Fix/Use.lean:106:30: unrecognised, left as is: the call sits inside `Lean.Parser.Term.proj`
+Fix/Use.lean: mention, no rewrite (1): Fix/Use.lean:108:35
+Fix/Use.lean:73:78: error after the rewrite: Fix/Use.lean:73:78: error: Application type mismatch: The argument
+Fix/Use.lean: 1 rewrite(s) in the command(s) holding those errors dropped
+Fix/Use.lean: unwrap `Fix.Ops.step`: 19 recognised, 18 rewritten, 1 dropped by the error check, 1 mention(s), 2 unrecognised
+Fix/Use.lean:37:6: error remains, as before the rewrite: Fix/Use.lean:37:6: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:41:6: error remains, as before the rewrite: Fix/Use.lean:41:6: error: Type mismatch
+Fix/Use.lean:45:6: error remains, as before the rewrite: Fix/Use.lean:45:6: error: Type mismatch
+Fix/Use.lean:50:10: error remains, as before the rewrite: Fix/Use.lean:50:10: error: Type mismatch
+Fix/Use.lean:54:10: error remains, as before the rewrite: Fix/Use.lean:54:10: error: Type mismatch
+Fix/Use.lean:67:38: error remains, as before the rewrite: Fix/Use.lean:67:38: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:73:45: error remains, as before the rewrite: Fix/Use.lean:73:45: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:77:4: error remains, as before the rewrite: Fix/Use.lean:77:4: error: Type mismatch
+Fix/Use.lean:105:41: error remains, as before the rewrite: Fix/Use.lean:105:41: error(lean.invalidField): Invalid field `toBool`: The environment does not contain `Nat.toBool`, so it is not possible to project the field `toBool` from an expression
+Fix/Use.lean:7: "←" -> ":="
+Fix/Use.lean:11: "←" -> ":="
+Fix/Use.lean:15: "step a 3" -> "pure (step a 3)"
+Fix/Use.lean:18: "←" -> ":="
+Fix/Use.lean:22: "←" -> ":="
+Fix/Use.lean:26: "←" -> ":="
+Fix/Use.lean:33: "←" -> ":="
+Fix/Use.lean:57: ".ok a" -> "a"
+Fix/Use.lean:59: "Except.ok (a + 1)" -> "(a + 1)"
+Fix/Use.lean:61: "pure (a + 2)" -> "(a + 2)"
+Fix/Use.lean:71: ".ok r" -> "r"
+Fix/Use.lean:71: "\n  | .error _ => 0" -> ""
+Fix/Use.lean:81: "step a 13" -> "pure (step a 13)"
+Fix/Use.lean:85: "step y 14" -> "pure (step y 14)"
+Fix/Use.lean:89: "step a 15" -> "pure (step a 15)"
+Fix/Use.lean:93: "step a 16" -> "pure (step a 16)"
+Fix/Use.lean:95: "step a 17" -> "pure (step a 17)"
+Fix/Use.lean:97: "(step a 18)" -> "(pure (step a 18))"
+Fix/Use.lean:102: "step a 19" -> "pure (step a 19)"
+unwrapped the callers of `Fix.Ops.step`: 1 file(s) written, each kept by its own before/after error comparison; no repository build (it failed before the edit)
+cap: peak RSS 490 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor unwrap-stage Fix/Use.lean Fix.Ops.step Fix/Use.lean.rename-stage)
+cap: profile in /data/tmp/perf/lake-1206-183843-4054829.data
+cap: peak RSS 116 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183843-4054825.data
+✖ [4/5] Building Fix.Use
+error: target is out-of-date and needs to be rebuilt
+Some required targets logged failures:
+- Fix.Use
+.: 1 module(s) edited since their last build: Fix.Use
+  build them with `lake -d /tmp/test-unwrap.rrP7wr build Fix.Use`
+  or, for a module no target builds, drop its rows by deleting its artefacts: `rm /tmp/test-unwrap.rrP7wr/.lake/build/lib/lean/Fix/Use.*`
+the index holds these modules' rows from their last build; each file this command touches is checked against its build, and an edited one is elaborated rather than read from the index
+staging 1 of 1 file(s) matching `Fix/Use.lean`: 0 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 1 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 1 file(s) on 12 worker(s) in 275 ms
+Fix/Use.lean:41:16: unrecognised, left as is: the call sits inside `Lean.Parser.Term.doLetElse`
+Fix/Use.lean:45:23: unrecognised, left as is: the call sits inside `Lean.Parser.Term.doLetElse`
+Fix/Use.lean: unwrap `Fix.Ops.look`: 4 recognised, 4 rewritten, 0 dropped by the error check, 0 mention(s), 2 unrecognised
+Fix/Use.lean:37:6: error remains, as before the rewrite: Fix/Use.lean:37:6: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:41:6: error remains, as before the rewrite: Fix/Use.lean:41:6: error: Type mismatch
+Fix/Use.lean:45:6: error remains, as before the rewrite: Fix/Use.lean:45:6: error: Type mismatch
+Fix/Use.lean:50:10: error remains, as before the rewrite: Fix/Use.lean:50:10: error: Type mismatch
+Fix/Use.lean:54:10: error remains, as before the rewrite: Fix/Use.lean:54:10: error: Type mismatch
+Fix/Use.lean:67:38: error remains, as before the rewrite: Fix/Use.lean:67:38: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:73:45: error remains, as before the rewrite: Fix/Use.lean:73:45: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:104:41: error remains, as before the rewrite: Fix/Use.lean:104:41: error(lean.invalidField): Invalid field `toBool`: The environment does not contain `Nat.toBool`, so it is not possible to project the field `toBool` from an expression
+Fix/Use.lean:63: "some k" -> "k"
+Fix/Use.lean:65: "some k" -> "k"
+Fix/Use.lean:77: "| none => 0\n  " -> ""
+Fix/Use.lean:78: "some r" -> "r"
+Fix/Use.lean:103: "look (k + 1)" -> "pure (look (k + 1))"
+unwrapped the callers of `Fix.Ops.look`: 1 file(s) written, each kept by its own before/after error comparison; no repository build (it failed before the edit)
+cap: peak RSS 486 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor unwrap-stage Fix/Use.lean Fix.Ops.look Fix/Use.lean.rename-stage)
+cap: profile in /data/tmp/perf/lake-1206-183844-4056120.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183845-4056116.data
+✖ [4/5] Building Fix.Use
+error: target is out-of-date and needs to be rebuilt
+Some required targets logged failures:
+- Fix.Use
+.: 1 module(s) edited since their last build: Fix.Use
+  build them with `lake -d /tmp/test-unwrap.rrP7wr build Fix.Use`
+  or, for a module no target builds, drop its rows by deleting its artefacts: `rm /tmp/test-unwrap.rrP7wr/.lake/build/lib/lean/Fix/Use.*`
+the index holds these modules' rows from their last build; each file this command touches is checked against its build, and an edited one is elaborated rather than read from the index
+staging 1 of 1 file(s) matching `Fix/Use.lean`: 0 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 1 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 1 file(s) on 12 worker(s) in 279 ms
+Fix/Use.lean: unwrap `Fix.Ops.Box.get`: 3 recognised, 3 rewritten, 0 dropped by the error check, 0 mention(s), 0 unrecognised
+Fix/Use.lean:37:6: error remains, as before the rewrite: Fix/Use.lean:37:6: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:41:6: error remains, as before the rewrite: Fix/Use.lean:41:6: error: Type mismatch
+Fix/Use.lean:45:6: error remains, as before the rewrite: Fix/Use.lean:45:6: error: Type mismatch
+Fix/Use.lean:73:45: error remains, as before the rewrite: Fix/Use.lean:73:45: error(lean.unknownIdentifier): Unknown constant `Nat.ok`
+Fix/Use.lean:104:41: error remains, as before the rewrite: Fix/Use.lean:104:41: error(lean.invalidField): Invalid field `toBool`: The environment does not contain `Nat.toBool`, so it is not possible to project the field `toBool` from an expression
+Fix/Use.lean:50: "←" -> ":="
+Fix/Use.lean:54: "←" -> ":="
+Fix/Use.lean:67: ".ok (b.n + 3)" -> "(b.n + 3)"
+unwrapped the callers of `Fix.Ops.Box.get`: 1 file(s) written, each kept by its own before/after error comparison; no repository build (it failed before the edit)
+cap: peak RSS 487 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor unwrap Fix.Ops.Box.get --in Fix/Use.lean --apply)
+test-unwrap: MISSING `"← " -> ""`
+test-unwrap: MISSING `  return (step a 3) + 1`
+test-unwrap: MISSING `  let r := step a 8
+  pure r`
+test-unwrap: MISSING `def letSome (k : Nat) : Nat := Id.run do
+  let r := look k
+  return r`
+test-unwrap: MISSING `def letSomeQualified (k : Nat) : Nat := Id.run do
+  let r := look k
+  return r`
+test-unwrap: FAIL

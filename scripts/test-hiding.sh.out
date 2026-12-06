@@ -1,0 +1,129 @@
+cap: profile in /data/tmp/perf/lake-1206-183324-3388687.data
+cap: peak RSS 1568 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183325-3390757.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183325-3390749.data
+.: index refreshed: 9 module(s) re-extracted, 0 dropped
+staging 9 of 9 file(s) matching `**.lean`: 9 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 9 file(s) on 12 worker(s) in 690 ms
+Fix/Q1.lean:6: "`N.old" -> "`N.keep"
+Fix/Q1.lean:6: "N.old" -> "N.keep"
+Fix/Q1.lean:6: "old" -> "keep"
+Fix/E2.lean:4: "export N (old)\n" -> ""
+Fix/E2.lean:7: "Y.old" -> "N.keep"
+Fix/E1.lean:4: "old " -> ""
+Fix/E1.lean:7: "X.old" -> "X.keep"
+Fix/R2.lean:3: " renaming old → o" -> ""
+Fix/R2.lean:4: "o" -> "N.keep"
+Fix/R1.lean:3: "old → o, " -> ""
+Fix/R1.lean:4: "o" -> "N.keep"
+Fix/O1.lean:3: "old " -> ""
+Fix/O1.lean:4: "old" -> "keep"
+Fix/H2.lean:3: " hiding old" -> ""
+Fix/H1.lean:3: " old" -> ""
+Fix/Base.lean:4: "old" -> "keep"
+Fix/Base.lean:2: delete `N.old`
+✔ [2/20] Built Fix.Base (104ms)
+✔ [4/20] Built Fix.E2 (113ms)
+✔ [6/20] Built Fix.E1 (112ms)
+✔ [8/20] Built Fix.R2 (112ms)
+✔ [10/20] Built Fix.R1 (114ms)
+✔ [12/20] Built Fix.O1 (117ms)
+✔ [14/20] Built Fix.H2 (117ms)
+✔ [16/20] Built Fix.H1 (114ms)
+✔ [18/20] Built Fix.Q1 (510ms)
+Build completed successfully (20 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183334-3420023.data
+cap: peak RSS 1564 MB (largest sampled: no process lived through a 1 s sample)
+.: index refreshed: 9 module(s) re-extracted, 0 dropped
+repository build in 1150 ms
+collapsed `N.old` into `N.keep`: 9 file(s); build passed
+index refreshed for the rebuilt modules in 6336 ms
+cap: peak RSS 1585 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor syntax-rows Fix/Q1.lean)
+cap: profile in /data/tmp/perf/lake-1206-183343-3429273.data
+cap: peak RSS 1568 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /tmp/tmp.99mQm0BT2b/r/Fix/Q1.lean -o /tmp/tmp.99mQm0BT2b/r/.lake/build/lib/lean/Fix/Q1.olean -i /tmp/tmp.99mQm0BT2b/r/.lake/build/lib/lean/Fix/Q1.ilean -c /tmp/tmp.99mQm0BT2b/r/.lake/build/ir/Fix/Q1.c --setup /tmp/tmp.99mQm0BT2b/r/.lake/build/ir/Fix/Q1.setup.json --json)
+cap: profile in /data/tmp/perf/lake-1206-183345-3430843.data
+cap: peak RSS 114 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183345-3430837.data
+.: index refreshed: 9 module(s) re-extracted, 0 dropped
+rename declaration: `N.old` to `N.fresh`
+staging 9 of 9 file(s) matching `**.lean`: 9 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 9 file(s) on 12 worker(s) in 1036 ms
+Fix/Q1.lean:6: "N.old" -> "N.fresh"
+Fix/Q1.lean:6: "old" -> "fresh"
+Fix/Q1.lean:6: "`N.old" -> "`N.fresh"
+Fix/E2.lean:4: "old" -> "fresh"
+Fix/E2.lean:7: "Y.old" -> "N.fresh"
+Fix/E1.lean:4: "old" -> "fresh"
+Fix/E1.lean:7: "X.old" -> "N.fresh"
+Fix/R2.lean:3: "old" -> "fresh"
+Fix/R2.lean:4: "o" -> "N.fresh"
+Fix/R1.lean:3: "old" -> "fresh"
+Fix/R1.lean:4: "o" -> "N.fresh"
+Fix/O1.lean:3: "old" -> "fresh"
+Fix/O1.lean:4: "old" -> "N.fresh"
+Fix/H2.lean:3: "old" -> "fresh"
+Fix/H1.lean:3: "old" -> "fresh"
+Fix/Base.lean:4: "old" -> "fresh"
+Fix/Base.lean:2: "old" -> "fresh"
+✔ [2/20] Built Fix.Base (107ms)
+✔ [4/20] Built Fix.O1 (110ms)
+✔ [6/20] Built Fix.H2 (106ms)
+✔ [8/20] Built Fix.H1 (110ms)
+✔ [10/20] Built Fix.E2 (111ms)
+✔ [12/20] Built Fix.E1 (116ms)
+✔ [14/20] Built Fix.R2 (114ms)
+✔ [16/20] Built Fix.R1 (114ms)
+✔ [18/20] Built Fix.Q1 (418ms)
+Build completed successfully (20 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183409-3469905.data
+cap: peak RSS 1566 MB (largest sampled: no process lived through a 1 s sample)
+.: index refreshed: 9 module(s) re-extracted, 0 dropped
+repository build in 1280 ms
+renamed `N.old` to `N.fresh`: 9 file(s); build passed
+index refreshed for the rebuilt modules in 2323 ms
+cap: peak RSS 1576 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor syntax-rows Fix/Q1.lean)
+cap: profile in /data/tmp/perf/lake-1206-183413-3479403.data
+cap: peak RSS 1567 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183413-3480927.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183414-3480920.data
+.: index refreshed: 9 module(s) re-extracted, 0 dropped
+rename declaration: `N.old` to `P.old`
+staging 9 of 9 file(s) matching `**.lean`: 9 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 9 file(s) on 12 worker(s) in 658 ms
+Fix/Q1.lean:6: "N.old" -> "P.old"
+Fix/Q1.lean:6: "old" -> "P.old"
+Fix/Q1.lean:6: "`N.old" -> "`P.old"
+Fix/E2.lean:4: "export N (old)\n" -> ""
+Fix/E2.lean:7: "Y.old" -> "P.old"
+Fix/E1.lean:4: "old " -> ""
+Fix/E1.lean:7: "X.old" -> "P.old"
+Fix/R2.lean:3: " renaming old → o" -> ""
+Fix/R2.lean:4: "o" -> "P.old"
+Fix/R1.lean:3: "old → o, " -> ""
+Fix/R1.lean:4: "o" -> "P.old"
+Fix/O1.lean:3: "old " -> ""
+Fix/O1.lean:4: "old" -> "P.old"
+Fix/H2.lean:3: " hiding old" -> ""
+Fix/H1.lean:3: " old" -> ""
+Fix/Base.lean:4: "old" -> "P.old"
+Fix/Base.lean:2: "old" -> "_root_.P.old"
+✔ [2/20] Built Fix.Base (92ms)
+✔ [4/20] Built Fix.E2 (107ms)
+✔ [6/20] Built Fix.E1 (110ms)
+✔ [8/20] Built Fix.R2 (109ms)
+✔ [10/20] Built Fix.R1 (109ms)
+✔ [12/20] Built Fix.O1 (110ms)
+✔ [14/20] Built Fix.H2 (108ms)
+✔ [16/20] Built Fix.H1 (110ms)
+✔ [18/20] Built Fix.Q1 (350ms)
+Build completed successfully (20 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183423-3506524.data
+cap: peak RSS 1566 MB (largest sampled: no process lived through a 1 s sample)
+.: index refreshed: 9 module(s) re-extracted, 0 dropped
+repository build in 1135 ms
+renamed `N.old` to `P.old`: 9 file(s); build passed
+index refreshed for the rebuilt modules in 1993 ms
+cap: peak RSS 1575 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor syntax-rows Fix/Q1.lean)
+test-hiding: PASS

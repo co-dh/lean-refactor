@@ -1298,7 +1298,7 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw)
     | .error s!"`{text}` does not parse as an identifier"
   -- A part that is a token of the scope (`prefix`) is written `«prefix»`, or the edit does not parse.
   let at_ (n : Name) := (if explicit then "@" else "") ++ n.toStringWithToken (isToken := isToken c)
-  if let some kind := opener then
+  if opener.isSome then
     if oldStays then return text
     -- `old` is `N ++ id`; the site names `new` relative to the same `N`.
     let n := movedName nsMoves <|

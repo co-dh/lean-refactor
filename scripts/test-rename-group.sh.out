@@ -1,0 +1,33 @@
+cap: profile in /data/tmp/perf/lake-1206-183623-3873576.data
+cap: peak RSS 298 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183629-3892099.data
+cap: peak RSS 117 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183630-3892086.data
+✔ [2/8] Built Grp.New.B (81ms)
+✔ [4/8] Built Grp.New.A (80ms)
+✔ [6/8] Built Grp.Use (81ms)
+Build completed successfully (8 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183630-3898042.data
+cap: peak RSS 298 MB (largest sampled: no process lived through a 1 s sample)
+cap: peak RSS 298 MB (largest sampled: lake build)
+rename module: `Grp.Old.A` to `Grp.New.A`, `Grp.Old.B` to `Grp.New.B`
+rename Grp/Old/A.lean -> Grp/New/A.lean
+rename Grp/Old/B.lean -> Grp/New/B.lean
+Grp/Old/A.lean: rewrite 1 import(s)
+Grp/Use.lean: rewrite 2 import(s)
+renaming 2 module(s): whole-repository build passed
+cap: profile in /data/tmp/perf/lake-1206-183632-3903322.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183632-3903318.data
+cap: peak RSS 287 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor index)
+cap: profile in /data/tmp/perf/lake-1206-183635-3906379.data
+cap: peak RSS 299 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183635-3906510.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183635-3906506.data
+cap: peak RSS 301 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor index)
+cap: profile in /data/tmp/perf/lake-1206-183637-3908920.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183638-3908916.data
+cap: peak RSS 110 MB (largest sampled: no process lived through a 1 s sample)
+test-rename-group: PASS

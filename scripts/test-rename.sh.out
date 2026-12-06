@@ -1,0 +1,33 @@
+cap: profile in /data/tmp/perf/lake-1206-183736-4011621.data
+cap: peak RSS 477 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183737-4011732.data
+cap: peak RSS 123 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183737-4011728.data
+.: index refreshed: 5 module(s) re-extracted, 0 dropped
+✔ [2/12] Built Fix.Base (120ms)
+✔ [4/12] Built Fix.Use (116ms)
+✔ [6/12] Built Fix.Unrelated (103ms)
+✔ [8/12] Built Fix.Short (102ms)
+✔ [10/12] Built Fix.Macro (115ms)
+Build completed successfully (12 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183742-4018600.data
+cap: peak RSS 479 MB (largest sampled: no process lived through a 1 s sample)
+.: index refreshed: 4 module(s) re-extracted, 0 dropped
+cap: peak RSS 479 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor rename Fix.Alg.PowerAllegory.powerObj Fix.Alg.PowerAllegory.P --apply)
+rename declaration: `Fix.Alg.PowerAllegory.powerObj` to `Fix.Alg.PowerAllegory.P`
+staging 4 of 5 file(s) matching `**.lean`: 4 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 4 file(s) on 12 worker(s) in 496 ms
+Fix/Use.lean:9: "PowerAllegory.powerObj" -> "PowerAllegory.P"
+Fix/Use.lean:12: "PowerAllegory.powerObj" -> "PowerAllegory.P"
+Fix/Use.lean:15: "powerObj" -> "P"
+Fix/Short.lean:9: "powerObj" -> "P"
+Fix/Short.lean:12: "Fix.Alg.PowerAllegory.powerObj" -> "Fix.Alg.PowerAllegory.P"
+Fix/Macro.lean:8: "Fix.Alg.PowerAllegory.powerObj" -> "Fix.Alg.PowerAllegory.P"
+Fix/Base.lean:6: "powerObj" -> "P"
+Fix/Base.lean:6: "powerObj" -> "P"
+Fix/Base.lean:6: "powerObj" -> "P"
+Fix/Base.lean:4: "powerObj" -> "P"
+repository build in 1188 ms
+renamed `Fix.Alg.PowerAllegory.powerObj` to `Fix.Alg.PowerAllegory.P`: 4 file(s); build passed
+index refreshed for the rebuilt modules in 1711 ms
+test-rename: PASS

@@ -1,0 +1,184 @@
+cap: profile in /data/tmp/perf/lake-1206-183811-4045199.data
+cap: peak RSS 477 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183812-4045253.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183812-4045249.data
+Fix/Base.lean: round 1: 0 site(s), 0 retype(s) planned
+Fix/Index.lean: round 1: 4 site(s), 4 retype(s) planned
+Fix/Use.lean: round 1: 10 site(s), 8 retype(s) planned
+Fix/Left.lean: round 1: 8 site(s), 3 retype(s) planned
+Fix/Index.lean: round 2: 1 site(s), 0 retype(s) planned
+Fix/Use.lean: round 2: 2 site(s), 1 retype(s) planned
+Fix/Use.lean: round 3: 1 site(s), 0 retype(s) planned
+Fix/Left.lean: round 2: 7 site(s), 0 retype(s) planned
+cap: peak RSS 478 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor retype-stage Fix/Left.lean Fix/Left.lean.rename-stage Nat USize)
+Fix/Base.lean: retype: 0 edit(s) in 0 round(s)
+Fix/Use.lean:9: retype "Nat" -> "USize" (result type)
+Fix/Use.lean:5: retype "Nat" -> "USize"
+Fix/Use.lean:6: retype "(n m : Nat)" -> "(n : USize) (m : Nat)" (split from "(n m : Nat)")
+Fix/Use.lean:8: retype "Nat" -> "USize"
+Fix/Use.lean:10: retype "Nat" -> "USize"
+Fix/Use.lean:11: retype "Nat" -> "USize"
+Fix/Use.lean:12: retype "Nat" -> "USize"
+Fix/Use.lean:15: retype "Nat" -> "USize" (the variable: every declaration binding it wants it)
+Fix/Use.lean:7: retype "Nat" -> "USize"
+Fix/Use.lean:8: `n`, retyped to USize, is used where Nat is needed; left for coerce
+Fix/Use.lean: retype: 9 edit(s) in 2 round(s)
+Fix/Left.lean:14:53: error after the rewrite: Fix/Left.lean:14:53: error: Type mismatch
+Fix/Left.lean:16:24: error after the rewrite: Fix/Left.lean:16:24: error: Type mismatch
+Fix/Left.lean: 1 rewrite(s) in the command(s) holding those errors dropped
+Fix/Left.lean:16:24: error after the rewrite: Fix/Left.lean:16:24: error: Type mismatch
+Fix/Left.lean: an error the rewrite caused lies outside every rewritten command; file left as is
+Fix/Left.lean: judging the 3 retypes one at a time
+Fix/Left.lean:14:53: error after the rewrite: Fix/Left.lean:14:53: error: Type mismatch
+Fix/Left.lean: 1 rewrite(s) in the command(s) holding those errors dropped
+Fix/Left.lean:16:24: error after the rewrite: Fix/Left.lean:16:24: error: Type mismatch
+Fix/Left.lean: an error the rewrite caused lies outside every rewritten command; file left as is
+Fix/Left.lean:17: retype "Nat" -> "USize"
+Fix/Left.lean:8:29: a USize given to a field of type Nat of Old.mk: a representation decision, reported only
+Fix/Left.lean:9:33: `(take k)` is no variable; left for coerce
+Fix/Left.lean:11:17: `n`: bound by a pattern; left for coerce or by hand
+Fix/Left.lean:13:33: `n` has no written binder (auto-bound); left for coerce or by hand
+Fix/Left.lean:14:70: `n`: retyping its binder was dropped by the error check
+Fix/Left.lean:15:32: `n`: retyping its binder was dropped by the error check
+Fix/Left.lean:20:10: variable `z` is wanted as USize by 1 of the 2 declarations binding it; not retyped
+Fix/Left.lean: retype: 1 edit(s) in 1 round(s)
+Fix/Index.lean:7: retype "Nat" -> "USize"
+Fix/Index.lean:8: retype "Nat" -> "USize"
+Fix/Index.lean:9: retype "Nat" -> "USize"
+Fix/Index.lean:12: retype "Nat" -> "USize" (the variable: every declaration binding it wants it)
+Fix/Index.lean:7:58: `i` meets USize only beside another USize operand of GT.gt; not retyped, left for coerce or by hand
+Fix/Index.lean: retype: 4 edit(s) in 1 round(s)
+Fix/Down.lean: not elaborated: it imports Fix.Use, which has rewrites that only --apply writes
+preview only; pass --apply to write
+cap: profile in /data/tmp/perf/lake-1206-183815-4045681.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183815-4045677.data
+Fix/Base.lean: round 1: 0 site(s), 0 retype(s) planned
+Fix/Index.lean: round 1: 4 site(s), 4 retype(s) planned
+Fix/Use.lean: round 1: 10 site(s), 8 retype(s) planned
+Fix/Left.lean: round 1: 8 site(s), 3 retype(s) planned
+Fix/Index.lean: round 2: 1 site(s), 0 retype(s) planned
+Fix/Use.lean: round 2: 2 site(s), 1 retype(s) planned
+Fix/Use.lean: round 3: 1 site(s), 0 retype(s) planned
+Fix/Left.lean: round 2: 7 site(s), 0 retype(s) planned
+✖ [4/5] Building Fix.Left (93ms)
+trace: .> LEAN_PATH=/tmp/test-retype.jUibVc/.lake/build/lib/lean /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /tmp/test-retype.jUibVc/Fix/Left.lean -o /tmp/test-retype.jUibVc/.lake/build/lib/lean/Fix/Left.olean -i /tmp/test-retype.jUibVc/.lake/build/lib/lean/Fix/Left.ilean -c /tmp/test-retype.jUibVc/.lake/build/ir/Fix/Left.c --setup /tmp/test-retype.jUibVc/.lake/build/ir/Fix/Left.setup.json --json
+error: Fix/Left.lean:8:29: Type mismatch
+  usz
+has type
+  USize
+but is expected to have type
+  Nat
+error: Fix/Left.lean:9:33: Application type mismatch: The argument
+  take k
+has type
+  Nat
+but is expected to have type
+  USize
+in the application
+  mk (take k)
+error: Fix/Left.lean:11:17: Application type mismatch: The argument
+  n
+has type
+  Nat
+but is expected to have type
+  USize
+in the application
+  mk n
+error: Fix/Left.lean:13:33: Application type mismatch: The argument
+  n
+has type
+  Nat
+but is expected to have type
+  USize
+in the application
+  mk n
+error: Fix/Left.lean:14:70: Application type mismatch: The argument
+  n
+has type
+  Nat
+but is expected to have type
+  USize
+in the application
+  mk n
+error: Fix/Left.lean:15:32: Application type mismatch: The argument
+  n
+has type
+  Nat
+but is expected to have type
+  USize
+in the application
+  mk n
+error: Fix/Left.lean:21:19: Application type mismatch: The argument
+  z
+has type
+  Nat
+but is expected to have type
+  USize
+in the application
+  mk z
+Some required targets logged failures:
+- Fix.Left
+cap: profile in /data/tmp/perf/lake-1206-183820-4046116.data
+error: build failed
+cap: peak RSS 473 MB (largest sampled: no process lived through a 1 s sample)
+Fix/Left.lean: `lake build Fix.Left` failed after the rewrite; its importers wait
+✖ [4/5] Building Fix.Index (89ms)
+trace: .> LEAN_PATH=/tmp/test-retype.jUibVc/.lake/build/lib/lean /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /tmp/test-retype.jUibVc/Fix/Index.lean -o /tmp/test-retype.jUibVc/.lake/build/lib/lean/Fix/Index.olean -i /tmp/test-retype.jUibVc/.lake/build/lib/lean/Fix/Index.ilean -c /tmp/test-retype.jUibVc/.lake/build/ir/Fix/Index.c --setup /tmp/test-retype.jUibVc/.lake/build/ir/Fix/Index.setup.json --json
+error: Fix/Index.lean:7:58: Type mismatch
+  i
+has type
+  Nat
+but is expected to have type
+  USize
+Some required targets logged failures:
+- Fix.Index
+cap: profile in /data/tmp/perf/lake-1206-183821-4046580.data
+error: build failed
+cap: peak RSS 468 MB (largest sampled: no process lived through a 1 s sample)
+Fix/Index.lean: `lake build Fix.Index` failed after the rewrite; its importers wait
+Fix/Down.lean: round 1: 1 site(s), 1 retype(s) planned
+Fix/Down.lean: round 2: 0 site(s), 0 retype(s) planned
+Fix/Base.lean: retype: 0 edit(s) in 0 round(s)
+Fix/Use.lean:9: retype "Nat" -> "USize" (result type)
+Fix/Use.lean:5: retype "Nat" -> "USize"
+Fix/Use.lean:6: retype "(n m : Nat)" -> "(n : USize) (m : Nat)" (split from "(n m : Nat)")
+Fix/Use.lean:8: retype "Nat" -> "USize"
+Fix/Use.lean:10: retype "Nat" -> "USize"
+Fix/Use.lean:11: retype "Nat" -> "USize"
+Fix/Use.lean:12: retype "Nat" -> "USize"
+Fix/Use.lean:15: retype "Nat" -> "USize" (the variable: every declaration binding it wants it)
+Fix/Use.lean:7: retype "Nat" -> "USize"
+Fix/Use.lean:8: `n`, retyped to USize, is used where Nat is needed
+Fix/Use.lean:8: convert "n" -> "n.toNat"
+Fix/Use.lean: retype: 10 edit(s) in 2 round(s)
+Fix/Left.lean:14:53: error after the rewrite: Fix/Left.lean:14:53: error: Type mismatch
+Fix/Left.lean:16:24: error after the rewrite: Fix/Left.lean:16:24: error: Type mismatch
+Fix/Left.lean: 1 rewrite(s) in the command(s) holding those errors dropped
+Fix/Left.lean:16:24: error after the rewrite: Fix/Left.lean:16:24: error: Type mismatch
+Fix/Left.lean: an error the rewrite caused lies outside every rewritten command; file left as is
+Fix/Left.lean: judging the 3 retypes one at a time
+Fix/Left.lean:14:53: error after the rewrite: Fix/Left.lean:14:53: error: Type mismatch
+Fix/Left.lean: 1 rewrite(s) in the command(s) holding those errors dropped
+Fix/Left.lean:16:24: error after the rewrite: Fix/Left.lean:16:24: error: Type mismatch
+Fix/Left.lean: an error the rewrite caused lies outside every rewritten command; file left as is
+Fix/Left.lean:17: retype "Nat" -> "USize"
+Fix/Left.lean:8:29: a USize given to a field of type Nat of Old.mk: a representation decision, reported only
+Fix/Left.lean:9:33: `(take k)` is no variable; left for coerce
+Fix/Left.lean:11:17: `n`: bound by a pattern; left for coerce or by hand
+Fix/Left.lean:13:33: `n` has no written binder (auto-bound); left for coerce or by hand
+Fix/Left.lean:14:70: `n`: retyping its binder was dropped by the error check
+Fix/Left.lean:15:32: `n`: retyping its binder was dropped by the error check
+Fix/Left.lean:20:10: variable `z` is wanted as USize by 1 of the 2 declarations binding it; not retyped
+Fix/Left.lean: retype: 1 edit(s) in 1 round(s)
+Fix/Index.lean:7: retype "Nat" -> "USize"
+Fix/Index.lean:8: retype "Nat" -> "USize"
+Fix/Index.lean:9: retype "Nat" -> "USize"
+Fix/Index.lean:12: retype "Nat" -> "USize" (the variable: every declaration binding it wants it)
+Fix/Index.lean:7:58: `i` meets USize only beside another USize operand of GT.gt; not retyped, left for coerce or by hand
+Fix/Index.lean: retype: 4 edit(s) in 1 round(s)
+Fix/Down.lean:3: retype "Nat" -> "USize"
+Fix/Down.lean: retype: 1 edit(s) in 1 round(s)
+cap: peak RSS 478 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor retype-stage Fix/Left.lean Fix/Left.lean.rename-stage Nat USize USize.toNat)
+test-retype: PASS

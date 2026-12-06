@@ -1,0 +1,73 @@
+cap: profile in /data/tmp/perf/lake-1206-183826-4047129.data
+cap: peak RSS 475 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183826-4047229.data
+cap: peak RSS 121 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183826-4047225.data
+cap: peak RSS 478 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor uncoerce-stage Fix/Use.lean Fix/Use.lean.rename-stage Nat USize Nat.toUSize USize Nat USize.toNat)
+Fix/Base.lean: simp does not prove USize.toNat (Nat.toUSize y) = y; that round trip is kept
+Fix/Base.lean: no redundant conversion
+Fix/Use.lean: simp does not prove USize.toNat (Nat.toUSize y) = y; that round trip is kept
+Fix/Use.lean:15: a redundant conversion in a macro or notation expansion, with no source range of its own; not rewritten
+Fix/Use.lean:14:36: error after the rewrite: Fix/Use.lean:14:36: error: Application type mismatch: The argument
+Fix/Use.lean: 1 rewrite(s) in the command(s) holding those errors dropped
+Fix/Use.lean: uncoerce: 10 site(s) in 9 edit(s), 8 kept, 1 dropped by the error check, 1 in macro expansions, 0 ambiguous
+Fix/Use.lean:14:38: error remains, as before the rewrite: Fix/Use.lean:14:38: error(lean.invalidField): Invalid field `toUSize`: The environment does not contain `USize.toUSize`, so it is not possible to project the field `toUSize` from an expression
+Fix/Use.lean:15:45: error remains, as before the rewrite: Fix/Use.lean:15:45: error: Application type mismatch: The argument
+Fix/Use.lean:16:23: error remains, as before the rewrite: Fix/Use.lean:16:23: error: Type mismatch
+Fix/Use.lean:5: "n.toUSize" -> "n"
+Fix/Use.lean:6: "(Nat.toUSize n)" -> "n"
+Fix/Use.lean:7: "n.toNat" -> "n"
+Fix/Use.lean:8: "n.toNat" -> "n"
+Fix/Use.lean:9: "(n.toNat)" -> "n"
+Fix/Use.lean:10: "(Nat.toUSize (a + b))" -> "(a + b)"
+Fix/Use.lean:11: "(n.toUSize).toNat" -> "n"
+Fix/Use.lean:12: "n.toNat.toUSize" -> "n"
+preview only; pass --apply to write
+cap: profile in /data/tmp/perf/lake-1206-183830-4047736.data
+cap: peak RSS 117 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183830-4047732.data
+✖ [4/5] Building Fix.Use (128ms)
+trace: .> LEAN_PATH=/tmp/test-uncoerce.yDl2qZ/.lake/build/lib/lean /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /tmp/test-uncoerce.yDl2qZ/Fix/Use.lean -o /tmp/test-uncoerce.yDl2qZ/.lake/build/lib/lean/Fix/Use.olean -i /tmp/test-uncoerce.yDl2qZ/.lake/build/lib/lean/Fix/Use.ilean -c /tmp/test-uncoerce.yDl2qZ/.lake/build/ir/Fix/Use.c --setup /tmp/test-uncoerce.yDl2qZ/.lake/build/ir/Fix/Use.setup.json --json
+error: Fix/Use.lean:14:38: Invalid field `toUSize`: The environment does not contain `USize.toUSize`, so it is not possible to project the field `toUSize` from an expression
+  n
+of type `USize`
+error: Fix/Use.lean:15:45: Application type mismatch: The argument
+  n
+has type
+  USize
+but is expected to have type
+  Nat
+in the application
+  TOU n
+error: Fix/Use.lean:16:23: Type mismatch
+  "oops"
+has type
+  String
+but is expected to have type
+  Nat
+Some required targets logged failures:
+- Fix.Use
+cap: profile in /data/tmp/perf/lake-1206-183833-4048141.data
+error: build failed
+cap: peak RSS 469 MB (largest sampled: no process lived through a 1 s sample)
+Fix/Use.lean: `lake build Fix.Use` failed after the rewrite; its importers wait
+Fix/Base.lean: simp does not prove USize.toNat (Nat.toUSize y) = y; that round trip is kept
+Fix/Base.lean: no redundant conversion
+Fix/Use.lean: simp does not prove USize.toNat (Nat.toUSize y) = y; that round trip is kept
+Fix/Use.lean:15: a redundant conversion in a macro or notation expansion, with no source range of its own; not rewritten
+Fix/Use.lean:14:36: error after the rewrite: Fix/Use.lean:14:36: error: Application type mismatch: The argument
+Fix/Use.lean: 1 rewrite(s) in the command(s) holding those errors dropped
+Fix/Use.lean: uncoerce: 10 site(s) in 9 edit(s), 8 kept, 1 dropped by the error check, 1 in macro expansions, 0 ambiguous
+Fix/Use.lean:14:38: error remains, as before the rewrite: Fix/Use.lean:14:38: error(lean.invalidField): Invalid field `toUSize`: The environment does not contain `USize.toUSize`, so it is not possible to project the field `toUSize` from an expression
+Fix/Use.lean:15:45: error remains, as before the rewrite: Fix/Use.lean:15:45: error: Application type mismatch: The argument
+Fix/Use.lean:16:23: error remains, as before the rewrite: Fix/Use.lean:16:23: error: Type mismatch
+Fix/Use.lean:5: "n.toUSize" -> "n"
+Fix/Use.lean:6: "(Nat.toUSize n)" -> "n"
+Fix/Use.lean:7: "n.toNat" -> "n"
+Fix/Use.lean:8: "n.toNat" -> "n"
+Fix/Use.lean:9: "(n.toNat)" -> "n"
+Fix/Use.lean:10: "(Nat.toUSize (a + b))" -> "(a + b)"
+Fix/Use.lean:11: "(n.toUSize).toNat" -> "n"
+Fix/Use.lean:12: "n.toNat.toUSize" -> "n"
+cap: peak RSS 481 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor uncoerce Nat USize Nat.toUSize USize Nat USize.toNat --apply)
+test-uncoerce: PASS

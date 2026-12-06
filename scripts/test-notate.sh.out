@@ -1,0 +1,54 @@
+cap: profile in /data/tmp/perf/lake-1206-183504-3662182.data
+cap: peak RSS 475 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183505-3662332.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183505-3662328.data
+.: index refreshed: 3 module(s) re-extracted, 0 dropped
+cap: peak RSS 479 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor syntax-rows Fix/Base.lean)
+staging 2 of 3 file(s) matching `**.lean`: 2 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 2 file(s) on 12 worker(s) in 275 ms
+Fix/Use.lean:9: "(PowerAllegory.powerObj (f a))" -> "P[f a]"
+Fix/Use.lean:12: "powerObj a" -> "P[a]"
+Fix/Use.lean:15: "@PowerAllegory.powerObj α _ a" -> "P[a]"
+Fix/Use.lean:18: "(powerObj a)" -> "P[a]"
+Fix/Use.lean:21: "(PowerAllegory.powerObj (PowerAllegory.powerObj b))" -> "P[P[b]]"
+Fix/Base.lean:9: "PowerAllegory.powerObj a" -> "P[a]"
+Fix/Base.lean:11: "PowerAllegory.powerObj a" -> "P[a]"
+preview only; pass --apply to write
+cap: profile in /data/tmp/perf/lake-1206-183513-3696379.data
+cap: peak RSS 115 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183514-3696374.data
+cap: peak RSS 470 MB (largest sampled: no process lived through a 1 s sample)
+Fix/Other.lean: not visible: `Fix.Alg.PowerAllegory.powerObj` is not imported here; skipped
+cap: profile in /data/tmp/perf/lake-1206-183515-3703538.data
+cap: peak RSS 116 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183516-3703533.data
+cap: peak RSS 472 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor notate Fix.Alg.PowerAllegory.powerObj --form P[$0] --in Fix/Use.lean)
+staging 1 of 1 file(s) matching `Fix/Use.lean`: 1 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 1 file(s) on 12 worker(s) in 202 ms
+Fix/Use.lean:9: "(PowerAllegory.powerObj (f a))" -> "P[f a]"
+Fix/Use.lean:12: "powerObj a" -> "P[a]"
+Fix/Use.lean:15: "@PowerAllegory.powerObj α _ a" -> "P[a]"
+Fix/Use.lean:18: "(powerObj a)" -> "P[a]"
+Fix/Use.lean:21: "(PowerAllegory.powerObj (PowerAllegory.powerObj b))" -> "P[P[b]]"
+preview only; pass --apply to write
+cap: profile in /data/tmp/perf/lake-1206-183518-3714637.data
+cap: peak RSS 122 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183518-3714631.data
+staging 1 of 1 file(s) matching `Fix/Use.lean`: 1 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 1 file(s) on 12 worker(s) in 142 ms
+Fix/Use.lean:9: "(PowerAllegory.powerObj (f a))" -> "P (f a)"
+Fix/Use.lean:12: "powerObj a" -> "P a"
+Fix/Use.lean:15: "@PowerAllegory.powerObj α _ a" -> "P a"
+Fix/Use.lean:18: "powerObj a" -> "P a"
+Fix/Use.lean:21: "PowerAllegory.powerObj (PowerAllegory.powerObj b)" -> "P (P b)"
+✔ [4/8] Built Fix.Use (93ms)
+Build completed successfully (8 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183520-3722733.data
+cap: peak RSS 474 MB (largest sampled: no process lived through a 1 s sample)
+.: index refreshed: 1 module(s) re-extracted, 0 dropped
+repository build in 1132 ms
+wrote `Fix.Alg.PowerAllegory.powerObj` as `P $0`: 1 file(s); build passed
+index refreshed for the rebuilt modules in 1405 ms
+cap: peak RSS 474 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor notate Fix.Alg.PowerAllegory.powerObj --form P $0 --in Fix/Use.lean --apply)
+test-notate: PASS

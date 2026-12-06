@@ -1,0 +1,95 @@
+cap: profile in /data/tmp/perf/lake-1206-183443-3599645.data
+⚠ [4/10] Built Ctor.Kv (124ms)
+warning: Ctor/Kv.lean:7:26: Variable name `ix` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _ix
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [8/10] Built Ctor.Use (188ms)
+warning: Ctor/Use.lean:76:8: Variable name `h` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+cap: peak RSS 489 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183443-3602622.data
+cap: peak RSS 121 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183443-3602608.data
+✖ [2/3] Building Ctor.Base
+error: target is out-of-date and needs to be rebuilt
+Some required targets logged failures:
+- Ctor.Base
+.: index refreshed: 4 module(s) re-extracted, 0 dropped
+.: 1 module(s) edited since their last build: Ctor.Base
+  build them with `lake -d /tmp/tmp.11YvFeQ9q1 build Ctor.Base`
+  or, for a module no target builds, drop its rows by deleting its artefacts: `rm /tmp/tmp.11YvFeQ9q1/.lake/build/lib/lean/Ctor/Base.*`
+the index holds these modules' rows from their last build; each file this command touches is checked against its build, and an edited one is elaborated rather than read from the index
+argument 4 of `Ctor.Col.mk` is `d`, with no default
+staged 4 file(s) on 12 worker(s) in 381 ms
+Ctor/Use.lean:9: report: named-field instance: give the new field a default or name it here
+Ctor/Use.lean:10: report: `{ … with … }` copies the field
+Ctor/Use.lean:5: insert ", 9"
+Ctor/Use.lean:6: insert ", 9"
+Ctor/Use.lean:7: insert " 9"
+Ctor/Use.lean:8: insert " 9"
+Ctor/Use.lean:13: insert ", _"
+Ctor/Use.lean:14: insert ", _"
+Ctor/Use.lean:18: insert " _"
+Ctor/Use.lean:20: insert ", _"
+Ctor/Use.lean:21: insert ", _"
+Ctor/Use.lean:22: insert ", _"
+Ctor/Use.lean:25: insert ", 9"
+Ctor/Use.lean:32: insert ", 9"
+Ctor/Use.lean: anon-term 4, app-term 2, instance 1, with-update 1, anon-pattern 5, app-pattern 1
+Ctor/KvUse.lean: `Ctor.Col.mk` is not in scope
+Ctor/Kv.lean: `Ctor.Col.mk` is not in scope
+Ctor/Base.lean:13: insert ", 9"
+Ctor/Base.lean: anon-term 1
+⚠ [2/10] Replayed Ctor.Kv
+warning: Ctor/Kv.lean:7:26: Variable name `ix` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _ix
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+✔ [6/10] Built Ctor.Base (137ms)
+✖ [8/10] Building Ctor.Use (140ms)
+trace: .> LEAN_PATH=/tmp/tmp.11YvFeQ9q1/.lake/build/lib/lean /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /tmp/tmp.11YvFeQ9q1/Ctor/Use.lean -o /tmp/tmp.11YvFeQ9q1/.lake/build/lib/lean/Ctor/Use.olean -i /tmp/tmp.11YvFeQ9q1/.lake/build/lib/lean/Ctor/Use.ilean -c /tmp/tmp.11YvFeQ9q1/.lake/build/ir/Ctor/Use.c --setup /tmp/tmp.11YvFeQ9q1/.lake/build/ir/Ctor/Use.setup.json --json
+error: Ctor/Use.lean:25:2: Missing cases:
+(Col.mk _ _ _ Nat.zero)
+(Col.mk _ _ _ (Nat.succ Nat.zero))
+(Col.mk _ _ _ (Nat.succ (Nat.succ Nat.zero)))
+(Col.mk _ _ _ (Nat.succ (Nat.succ (Nat.succ Nat.zero))))
+(Col.mk _ _ _ (Nat.succ (Nat.succ (Nat.succ (Nat.succ Nat.zero)))))
+(further cases omitted, increase `set_option match.maxCounterExamples 5` to see more)
+warning: Ctor/Use.lean:76:8: Variable name `h` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+Some required targets logged failures:
+- Ctor.Use
+cap: profile in /data/tmp/perf/lake-1206-183448-3625403.data
+error: build failed
+cap: peak RSS 484 MB (largest sampled: no process lived through a 1 s sample)
+⚠ [2/10] Replayed Ctor.Kv
+warning: Ctor/Kv.lean:7:26: Variable name `ix` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _ix
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+✖ [6/10] Building Ctor.Base (130ms)
+trace: .> LEAN_PATH=/tmp/tmp.11YvFeQ9q1/.lake/build/lib/lean /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /tmp/tmp.11YvFeQ9q1/Ctor/Base.lean -o /tmp/tmp.11YvFeQ9q1/.lake/build/lib/lean/Ctor/Base.olean -i /tmp/tmp.11YvFeQ9q1/.lake/build/lib/lean/Ctor/Base.ilean -c /tmp/tmp.11YvFeQ9q1/.lake/build/ir/Ctor/Base.c --setup /tmp/tmp.11YvFeQ9q1/.lake/build/ir/Ctor/Base.setup.json --json
+error: Ctor/Base.lean:13:20: Insufficient number of fields for `⟨...⟩` constructor: Constructor `Ctor.Col.mk` has 4 explicit field, but only 3 were provided
+Some required targets logged failures:
+- Ctor.Base
+cap: profile in /data/tmp/perf/lake-1206-183449-3628513.data
+error: build failed
+cap: peak RSS 471 MB (largest sampled: no process lived through a 1 s sample)
+whole-repository build failed (inserted `9` before argument 4 of `Ctor.Col.mk`); sources restored, but the rebuild that puts the index back FAILED — run the repository build before trying again
+repository build in 1139 ms
+cap: peak RSS 484 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor insert-arg Ctor.Col.mk 4 9 --in Ctor/*.lean --apply)

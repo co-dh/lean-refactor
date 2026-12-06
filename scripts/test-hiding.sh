@@ -35,7 +35,7 @@ f=$(cat Fix/R1.lean); check "$f" 'open N renaming keep → k
 ' R1; absent "$f" ' o' R1
 f=$(cat Fix/R2.lean); check "$f" 'open N
 def r2 : Nat := N.keep' R2
-f=$(cat Fix/E1.lean); check "$f" 'export N (keep)' E1; check "$f" 'def e1 : Nat := N.keep + X.keep' E1
+f=$(cat Fix/E1.lean); check "$f" 'export N (keep)' E1; check "$f" 'def e1 : Nat := X.keep + X.keep' E1
 f=$(cat Fix/E2.lean); absent "$f" export E2; check "$f" 'def e2 : Nat := N.keep' E2
 f=$(cat Fix/Q1.lean); check "$f" '[`N.keep, ``N.keep, ``keep, `N.keep, `old]' Q1
 

@@ -1,0 +1,104 @@
+cap: profile in /data/tmp/perf/lake-1206-183745-4021062.data
+cap: peak RSS 475 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183746-4021178.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183746-4021174.data
+.: index refreshed: 6 module(s) re-extracted, 0 dropped
+rename declaration: `N.inter` to `Min.min`
+Fix/Uses.lean:7: no spelling of `Min.min` resolves to it alone in this scope
+staging 4 of 6 file(s) matching `**.lean`: 4 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+Fix/Uses.lean:5: "N.inter" -> "min"
+Fix/Uses.lean:6: "N.inter" -> "min"
+Fix/Uses.lean:6: "N.inter" -> "min"
+applied 3 rename(s) to Fix/Uses.lean
+Fix/Over.lean:5: "inter" -> "min"
+applied 1 rename(s) to Fix/Over.lean
+Fix/Only.lean:5: "inter" -> "min"
+applied 1 rename(s) to Fix/Only.lean
+Fix/Base.lean: no reference to `N.inter` to `Min.min`
+built the 3 module(s) the edit changed: `lake build Fix.Uses Fix.Over Fix.Only`
+cap: peak RSS 472 MB (largest sampled: duckdb -no-agent -json -f /tmp/tmp.E5lKe9LP2z/.lake/build/refactor-index.duckdb.4021250.sql.tmp)
+cap: profile in /data/tmp/perf/lake-1206-183752-4028280.data
+cap: peak RSS 110 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183753-4028345.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183753-4028341.data
+.: index refreshed: 3 module(s) re-extracted, 0 dropped
+rename declaration: `N.meet` to `P.meet`
+staging 2 of 6 file(s) matching `**.lean`: 2 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 2 file(s) on 12 worker(s) in 290 ms
+Fix/Drop.lean:3: " hiding meet" -> ""
+Fix/Drop.lean:4: "N.meet" -> "P.meet"
+Fix/Drop.lean:6: "meet " -> ""
+Fix/Drop.lean:7: "meet" -> "P.meet"
+Fix/Drop.lean:9: " (meet)" -> ""
+Fix/Drop.lean:10: "meet" -> "P.meet"
+Fix/Base.lean:3: "meet" -> "_root_.P.meet"
+✔ [2/14] Built Fix.Base (91ms)
+✔ [4/14] Built Fix.Uses (98ms)
+✔ [6/14] Built Fix.Over (97ms)
+✔ [8/14] Built Fix.Only (96ms)
+✔ [10/14] Built Fix.Export (96ms)
+✔ [12/14] Built Fix.Drop (97ms)
+Build completed successfully (14 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183756-4032706.data
+cap: peak RSS 473 MB (largest sampled: no process lived through a 1 s sample)
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+repository build in 1134 ms
+renamed `N.meet` to `P.meet`: 2 file(s); build passed
+index refreshed for the rebuilt modules in 1463 ms
+cap: peak RSS 473 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor rename N.meet P.meet --apply)
+cap: profile in /data/tmp/perf/lake-1206-183759-4035095.data
+cap: peak RSS 119 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183759-4035091.data
+staging 2 of 6 file(s) matching `**.lean`: 2 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 2 file(s) on 12 worker(s) in 288 ms
+Fix/Drop.lean:12: " hiding dup" -> ""
+Fix/Drop.lean:13: "N.dup" -> "N.keep"
+Fix/Base.lean:5: delete `N.dup`
+✔ [2/14] Built Fix.Base (86ms)
+✔ [4/14] Built Fix.Uses (94ms)
+✔ [6/14] Built Fix.Over (91ms)
+✔ [8/14] Built Fix.Only (92ms)
+✔ [10/14] Built Fix.Export (94ms)
+✔ [12/14] Built Fix.Drop (94ms)
+Build completed successfully (14 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183801-4037296.data
+cap: peak RSS 474 MB (largest sampled: no process lived through a 1 s sample)
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+repository build in 1131 ms
+collapsed `N.dup` into `N.keep`: 2 file(s); build passed
+index refreshed for the rebuilt modules in 1410 ms
+cap: peak RSS 474 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor collapse N.dup N.keep --apply)
+cap: profile in /data/tmp/perf/lake-1206-183804-4039750.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183804-4039746.data
+rename declaration: `N.keep` to `P.keep`
+staging 3 of 6 file(s) matching `**.lean`: 3 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 3 file(s) on 12 worker(s) in 336 ms
+Fix/Export.lean:4: "export N (keep)\n" -> ""
+Fix/Export.lean:7: " renaming keep → kept" -> ""
+Fix/Export.lean:9: "X.keep" -> "P.keep"
+Fix/Export.lean:9: "kept" -> "P.keep"
+Fix/Drop.lean:6: " (keep)" -> ""
+Fix/Drop.lean:7: "keep" -> "P.keep"
+Fix/Drop.lean:13: "N.keep" -> "P.keep"
+Fix/Drop.lean:13: "keep" -> "P.keep"
+Fix/Base.lean:4: "keep" -> "_root_.P.keep"
+preview only; pass --apply to write
+cap: peak RSS 114 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor rename N.keep P.keep)
+cap: profile in /data/tmp/perf/lake-1206-183806-4042789.data
+cap: peak RSS 119 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183806-4042785.data
+✖ [2/16] Building Fix.Bad
+error: target is out-of-date and needs to be rebuilt
+Some required targets logged failures:
+- Fix.Bad
+Fix/Bad.lean: no .lake/build/lib/lean/Fix/Bad.ilean: Fix.Bad did not build, so the index has no rows for it; fix its errors, build it (`lake build Fix.Bad`), run `lean-refactor index`
+Fix/Bad.lean: staging child exited 1
+staging failed (collapsed `N.dup` into `N.keep`) in 1 file(s); nothing was written:
+  Fix/Bad.lean: Fix/Bad.lean: no .lake/build/lib/lean/Fix/Bad.ilean: Fix.Bad did not build, so the index has no rows for it; fix its errors, build it (`lake build Fix.Bad`), run `lean-refactor index`
+staging 1 of 7 file(s) matching `**.lean`: 0 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 1 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 1 file(s) on 12 worker(s) in 165 ms
+cap: peak RSS 114 MB (largest sampled: no process lived through a 1 s sample)
+test-rename-sites: PASS

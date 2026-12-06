@@ -1,0 +1,51 @@
+cap: profile in /data/tmp/perf/lake-1206-183310-3336197.data
+⚠ [4/6] Built Fix.Use (362ms)
+warning: Fix/Use.lean:18:46: This simp argument is unused:
+  Edit.leqN
+
+Hint: Omit it from the simp argument list.
+  [apply] simp
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Fix/Use.lean:19:55: This simp argument is unused:
+  Edit.leqN.eq_def
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [Nat.le_refl, Edit.leqN]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Fix/Use.lean:19:86: This simp argument is unused:
+  Edit.leqN
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [Edit.leqN.eq_def, Nat.le_refl]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+cap: peak RSS 1580 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183310-3338398.data
+cap: peak RSS 121 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183311-3338390.data
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+✔ [2/6] Built Fix.Base (82ms)
+✔ [4/6] Built Fix.Use (337ms)
+Build completed successfully (6 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183320-3375090.data
+cap: peak RSS 1577 MB (largest sampled: no process lived through a 1 s sample)
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+cap: peak RSS 1586 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor syntax-rows Fix/Use.lean)
+staging 2 of 2 file(s) matching `**.lean`: 2 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 2 file(s) on 12 worker(s) in 312 ms
+Fix/Use.lean:7: "Fix.Alg.RelSet.Edit.leqN" -> "Alg.RelSet.leRel"
+Fix/Use.lean:12: "Edit.leqN" -> "leRel"
+Fix/Use.lean:14: "Edit.leqN" -> "leRel"
+Fix/Use.lean:18: " [Edit.leqN]" -> ""
+Fix/Use.lean:19: "Edit.leqN.eq_def, " -> ""
+Fix/Use.lean:19: ", Edit.leqN" -> ""
+Fix/Use.lean:20: "Edit.leqN" -> "leRel"
+Fix/Use.lean:21: "  unfold Edit.leqN" -> ""
+Fix/Base.lean:10: "leqN" -> "leRel"
+Fix/Base.lean:7: delete `Fix.Alg.RelSet.Edit.leqN`
+repository build in 1134 ms
+collapsed `Fix.Alg.RelSet.Edit.leqN` into `Fix.Alg.RelSet.leRel`: 2 file(s); build passed
+index refreshed for the rebuilt modules in 2012 ms
+test-collapse: PASS

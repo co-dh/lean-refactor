@@ -1,0 +1,48 @@
+cap: profile in /data/tmp/perf/lake-1206-183614-3860179.data
+cap: peak RSS 474 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183614-3860238.data
+cap: peak RSS 119 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183614-3860234.data
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+rename declaration: `Cyc.p` to `Cyc.q`, `Cyc.q` to `Cyc.p`, `Cyc.r` to `Cyc.s`, `Cyc.s` to `Cyc.t`, `Cyc.t` to `Cyc.r`, `Cyc.u` to `Cyc.v`, `Cyc.v` to `Cyc.w`
+staging 2 of 2 file(s) matching `**.lean`: 2 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 2 file(s) on 12 worker(s) in 279 ms
+Cyc/Use.lean:5: "p" -> "q"
+Cyc/Use.lean:13: "p" -> "q"
+Cyc/Use.lean:6: "Cyc.q" -> "Cyc.p"
+Cyc/Use.lean:7: "r" -> "s"
+Cyc/Use.lean:14: "r" -> "s"
+Cyc/Use.lean:8: "s" -> "t"
+Cyc/Use.lean:9: "t" -> "r"
+Cyc/Use.lean:10: "u" -> "v"
+Cyc/Use.lean:15: "u" -> "v"
+Cyc/Use.lean:11: "Cyc.v" -> "Cyc.w"
+Cyc/Defs.lean:12: "p" -> "q"
+Cyc/Defs.lean:13: "p" -> "q"
+Cyc/Defs.lean:4: "p" -> "q"
+Cyc/Defs.lean:12: "q" -> "p"
+Cyc/Defs.lean:14: "q" -> "p"
+Cyc/Defs.lean:5: "q" -> "p"
+Cyc/Defs.lean:12: "r" -> "s"
+Cyc/Defs.lean:6: "r" -> "s"
+Cyc/Defs.lean:12: "s" -> "t"
+Cyc/Defs.lean:7: "s" -> "t"
+Cyc/Defs.lean:12: "t" -> "r"
+Cyc/Defs.lean:8: "t" -> "r"
+Cyc/Defs.lean:12: "u" -> "v"
+Cyc/Defs.lean:9: "u" -> "v"
+Cyc/Defs.lean:12: "v" -> "w"
+Cyc/Defs.lean:10: "v" -> "w"
+✔ [2/6] Built Cyc.Defs (99ms)
+ℹ [4/6] Built Cyc.Use (95ms)
+info: Cyc/Use.lean:14:0: 3
+info: Cyc/Use.lean:15:0: 'Cyc.v' does not depend on any axioms
+Build completed successfully (6 jobs).
+cap: profile in /data/tmp/perf/lake-1206-183620-3871301.data
+cap: peak RSS 472 MB (largest sampled: no process lived through a 1 s sample)
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+repository build in 1131 ms
+renamed `Cyc.p` to `Cyc.q`, `Cyc.q` to `Cyc.p`, `Cyc.r` to `Cyc.s`, `Cyc.s` to `Cyc.t`, `Cyc.t` to `Cyc.r`, `Cyc.u` to `Cyc.v`, `Cyc.v` to `Cyc.w`: 2 file(s); build passed
+index refreshed for the rebuilt modules in 1384 ms
+cap: peak RSS 472 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor rename Cyc.p Cyc.q Cyc.q Cyc.p Cyc.r Cyc.s Cyc.s Cyc.t Cyc.t Cyc.r Cyc.u Cyc.v Cyc.v Cyc.w --apply)
+test-rename-cycle: PASS

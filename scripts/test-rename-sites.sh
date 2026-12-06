@@ -10,7 +10,7 @@
 # (2) `rename N.meet P.meet`: a target leaving `N` drops its `open N hiding`/`open N (…)` entries,
 #     an emptied list leaving `open N`.
 # (3) `collapse N.dup N.keep` drops `open N hiding dup`: hiding the survivor instead would change the scope.
-# (4) a rename leaving `N` cannot drop an `export N (…)` or `open N renaming` entry: each is reported.
+# (4) a rename leaving `N` drops an `export N (…)` and an `open N renaming` entry too; the uses of their aliases are respelled.
 set -e
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
 work=$(mktemp -d)
@@ -62,9 +62,9 @@ def gone : Nat := N.keep + keep'
 
 rc4=0; out4=$("$root/scripts/lean-refactor" rename N.keep P.keep 2>&1) || rc4=$?
 echo "$out4"
-check "$out4" 'Fix/Export.lean:4: `keep` is listed relative to `N` by an `open … renaming` or `export`'
-check "$out4" 'Fix/Export.lean:7: `keep` is listed relative to `N` by an `open … renaming` or `export`'
-check "rc=$rc4" "rc=1"
+check "$out4" 'Fix/Export.lean:4: "export N (keep)\n" -> ""'
+check "rc=$rc4" "rc=0"
+check "$out4" 'Fix/Export.lean:7: " renaming keep → kept" -> ""'
 
 # (5) a file that does not elaborate fails the staging: the missing .ilean is named (the index has no rows for it; elaborating it is no fallback) and
 #     repeated at the end beside the file name, not only "staging failed".

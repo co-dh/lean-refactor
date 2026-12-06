@@ -1,0 +1,3 @@
+cap: profile in /data/tmp/perf/lake-1206-183719-3942921.data
+cap: peak RSS 482 MB (largest sampled: no process lived through a 1 s sample)
+test-rename-selfns: PASS

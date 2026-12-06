@@ -1,0 +1,96 @@
+cap: profile in /data/tmp/perf/lake-1206-183540-3741493.data
+cap: peak RSS 463 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183541-3741776.data
+cap: peak RSS 105 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183541-3741772.data
+.: index refreshed: 3 module(s) re-extracted, 0 dropped
+rename declaration: `N.inter` to `N.meet`
+staging 3 of 3 file(s) matching `Fix/**.lean`: 3 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+Fix/C.lean:5: "inter" -> "meet"
+preview only; pass --apply to write
+Fix/B.lean:3: "N.inter" -> "N.meet"
+preview only; pass --apply to write
+Fix/A.lean: no reference to `N.inter` to `N.meet`
+cap: peak RSS 473 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor rename N.inter N.meet --uses-only --in Fix/**.lean)
+cap: profile in /data/tmp/perf/lake-1206-183548-3764645.data
+cap: peak RSS 116 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183549-3764636.data
+rename declaration: `N.inter` to `N.meet`
+staging 3 of 3 file(s) matching `Fix/**.lean`: 3 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+Fix/C.lean:5: "inter" -> "meet"
+applied 1 rename(s) to Fix/C.lean
+Fix/B.lean:3: "N.inter" -> "N.meet"
+applied 1 rename(s) to Fix/B.lean
+Fix/A.lean: no reference to `N.inter` to `N.meet`
+built the 2 module(s) the edit changed: `lake build Fix.C Fix.B`
+cap: peak RSS 470 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor rename N.inter N.meet --uses-only --apply --in Fix/**.lean)
+cap: profile in /data/tmp/perf/lake-1206-183553-3780369.data
+All targets up-to-date (8 jobs).
+cap: peak RSS 110 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183553-3783125.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183554-3783115.data
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+rename declaration: `N.meet` to `N.inter`
+staging 3 of 3 file(s) matching `Fix/**.lean`: 3 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+Fix/C.lean:5: "meet" -> "inter"
+applied 1 rename(s) to Fix/C.lean
+Fix/B.lean:3: "N.meet" -> "N.inter"
+applied 1 rename(s) to Fix/B.lean
+Fix/A.lean: no reference to `N.meet` to `N.inter`
+built the 2 module(s) the edit changed: `lake build Fix.C Fix.B`
+cap: peak RSS 474 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /tmp/tmp.wD6iqmdxt4/Fix/C.lean -o /tmp/tmp.wD6iqmdxt4/.lake/build/lib/lean/Fix/C.olean -i /tmp/tmp.wD6iqmdxt4/.lake/build/lib/lean/Fix/C.ilean -c /tmp/tmp.wD6iqmdxt4/.lake/build/ir/Fix/C.c --setup /tmp/tmp.wD6iqmdxt4/.lake/build/ir/Fix/C.setup.json --json)
+cap: profile in /data/tmp/perf/lake-1206-183600-3811857.data
+cap: peak RSS 119 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183601-3811849.data
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+rename declaration: `N.inter` to `N.meet`
+gates/Gates.lean: no .lake/build/lib/lean/Gates.ilean: Gates did not build, so the index has no rows for it; fix its errors, build it (`lake build Gates`), run `lean-refactor index`
+Extra/E.lean: no .lake/build/lib/lean/Extra/E.ilean: no `lean_lib` or `lean_exe` of the package builds Extra/E.lean, so no build can check an edit to it; add it to a target
+Extra/D.lean: no .lake/build/lib/lean/Extra/D.ilean: no `lean_lib` or `lean_exe` of the package builds Extra/D.lean, so no build can check an edit to it; add it to a target
+staging 6 of 7 file(s) matching `**.lean`: 3 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 3 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+Fix/C.lean:5: "inter" -> "meet"
+preview only; pass --apply to write
+Fix/B.lean:3: "N.inter" -> "N.meet"
+preview only; pass --apply to write
+Fix/A.lean: no reference to `N.inter` to `N.meet`
+cap: peak RSS 462 MB (largest sampled: lake build --no-build)
+cap: profile in /data/tmp/perf/lake-1206-183606-3834387.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183606-3834375.data
+rename declaration: `N.inter` to `N.meet`
+gates/Gates.lean: no .lake/build/lib/lean/Gates.ilean: Gates did not build, so the index has no rows for it; fix its errors, build it (`lake build Gates`), run `lean-refactor index`
+staging 1 of 1 file(s) matching `gates/**.lean`: 0 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 1 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+cap: peak RSS 110 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor rename N.inter N.meet --uses-only --in gates/**.lean)
+cap: profile in /data/tmp/perf/lake-1206-183608-3848664.data
+cap: peak RSS 472 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183609-3851604.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183609-3851592.data
+.: index refreshed: 1 module(s) re-extracted, 0 dropped
+rename declaration: `N.inter` to `N.meet`
+staging 1 of 1 file(s) matching `gates/**.lean`: 1 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+gates/Gates.lean:3: "N.inter" -> "N.meet"
+preview only; pass --apply to write
+cap: peak RSS 472 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake env /data/tmp/lr-hiding/.lake/build/bin/lean-refactor rename N.inter N.meet --uses-only --in gates/**.lean)
+cap: profile in /data/tmp/perf/lake-1206-183612-3858608.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183612-3858604.data
+✖ [2/3] Building Fix.A
+error: target is out-of-date and needs to be rebuilt
+Some required targets logged failures:
+- Fix.A
+.: 1 module(s) edited since their last build: Fix.A
+  build them with `lake -d /tmp/tmp.wD6iqmdxt4 build Fix.A`
+  or, for a module no target builds, drop its rows by deleting its artefacts: `rm /tmp/tmp.wD6iqmdxt4/.lake/build/lib/lean/Fix/A.*`
+the index holds these modules' rows from their last build; each file this command touches is checked against its build, and an edited one is elaborated rather than read from the index
+rename declaration: `N.inter` to `N.meet`
+staging 5 of 5 file(s) matching `**.lean`: 3 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 2 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+uncaught exception: Extra/D.lean: imports that are not up to date (lake names them):
+✖ [2/7] Building Fix.A
+error: target is out-of-date and needs to be rebuilt
+Some required targets logged failures:
+- Fix.A
+stopped before reading them; build them first: `lake build Fix.C`
+cap: peak RSS 110 MB (largest sampled: no process lived through a 1 s sample)
+test-rename-builds: PASS

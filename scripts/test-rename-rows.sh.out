@@ -1,0 +1,59 @@
+cap: profile in /data/tmp/perf/lake-1206-183644-3910320.data
+cap: peak RSS 475 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183644-3910438.data
+cap: peak RSS 116 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183644-3910434.data
+cap: peak RSS 463 MB (largest sampled: /data/tmp/lr-hiding/.lake/build/bin/lean-refactor index --full)
+cap: profile in /data/tmp/perf/lake-1206-183653-3917887.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183654-3917883.data
+cap: peak RSS 112 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183655-3918741.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183655-3918737.data
+cap: peak RSS 112 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183656-3919616.data
+cap: peak RSS 122 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183656-3919612.data
+cap: peak RSS 112 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183658-3920591.data
+cap: peak RSS 116 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183658-3920587.data
+cap: peak RSS 112 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183659-3921805.data
+cap: peak RSS 121 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183659-3921801.data
+cap: peak RSS 114 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183701-3924036.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183701-3924030.data
+cap: peak RSS 111 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183702-3926697.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183702-3926690.data
+cap: peak RSS 112 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183704-3928970.data
+cap: peak RSS 116 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183704-3928966.data
+cap: peak RSS 112 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183705-3929735.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183705-3929731.data
+cap: peak RSS 112 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183706-3930551.data
+cap: peak RSS 119 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183707-3930547.data
+cap: peak RSS 112 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183708-3931378.data
+cap: peak RSS 118 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183708-3931374.data
+cap: peak RSS 112 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183709-3931881.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183709-3931877.data
+cap: peak RSS 114 MB (largest sampled: no process lived through a 1 s sample)
+test-rename-rows: PASS
+cap: profile in /data/tmp/perf/lake-1206-183719-3942408.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1206-183719-3942404.data
+cap: peak RSS 108 MB (largest sampled: no process lived through a 1 s sample)
