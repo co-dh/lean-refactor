@@ -253,10 +253,15 @@ create index i_dep_dst  on dep(dst);
 private def duckdbBin : IO String :=
   return (← IO.getEnv "LEAN_REFACTOR_DUCKDB").getD "duckdb"
 
+/-- Quack talks to localhost only; httpfs reads these and fails on a proxy URL with userinfo
+    (the Claude Code sandbox sets one), so every duckdb child runs without them. -/
+private def noProxy : Array (String × Option String) :=
+  #["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].map (·, none)
+
 private def hasSubstr (s sub : String) : Bool :=
   (s.splitOn sub).length > 1
 
-private inductive DuckErrKind | transient | connOrAuth | openDb | metaUnreadable
+private inductive DuckErrKind | transient | connOrAuth | openDb | metaUnreadable | locked
   deriving BEq
 
 private structure DuckError where
@@ -301,7 +306,8 @@ private def duckMsgPatterns : List (DuckErrKind × String) := [
   (.openDb,     "Could not read enough bytes from file"),
   (.openDb,     "Trying to read a database file with storage version number"),
   (.openDb,     "Invalid storage version"),
-  (.openDb,     "sqlite_scanner")
+  (.openDb,     "sqlite_scanner"),
+  (.locked,     "Could not set lock on file")
 ]
 
 private def msgMatches (kind : DuckErrKind) (msg : String) : Bool :=
@@ -322,6 +328,7 @@ private def classifyDuckError (kind : DuckErrKind) (e : DuckError) : Bool :=
   | .connOrAuth =>
     (e.exceptionType == "IO" || e.exceptionType == "Invalid Input" || e.exceptionType == "HTTP") &&
       msgMatches .connOrAuth e.exceptionMessage
+  | .locked => e.exceptionType == "IO" && msgMatches .locked e.exceptionMessage
   | .transient =>
     (e.exceptionType == "TransactionContext" || e.exceptionType == "Invalid" ||
      e.exceptionType == "IO" || e.exceptionType == "HTTP") &&
@@ -419,13 +426,18 @@ private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
   let raw ← try IO.FS.readFile path
     catch | .noFileOrDirectory .. => return none | e => throw e
   let trimmed := raw.trimAscii.toString
-  let parts := (trimmed.splitOn " ").filter (!·.isEmpty)
-  match parts with
-  | [pStr, tok, pidStr] =>
-    match pStr.toNat?, pidStr.toNat? with
-    | some port, some pid => return some { port, token := tok, pid := UInt32.ofNat pid }
-    | _, _ => throw <| IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
-  | _ => throw <| IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
+  let bad := IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
+  match trimmed.splitOn "\n" with
+  | [head, served] =>
+    -- a `.quack` copied with `.lake` (a worktree seed) names the original's server: not this db's
+    if served != dbPath then return none
+    match (head.splitOn " ").filter (!·.isEmpty) with
+    | [pStr, tok, pidStr] =>
+      match pStr.toNat?, pidStr.toNat? with
+      | some port, some pid => return some { port, token := tok, pid := UInt32.ofNat pid }
+      | _, _ => throw bad
+    | _ => throw bad
+  | _ => throw bad
 
 private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String)
     (timeoutSecs? : Option Nat := none) : IO (UInt32 × String × String × String) := do
@@ -439,7 +451,7 @@ private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String
     let (cmd, args) := match timeoutSecs? with
       | some secs => ("timeout", #[toString secs, bin] ++ duckArgs)
       | none => (bin, duckArgs)
-    let out ← IO.Process.output { cmd, args }
+    let out ← IO.Process.output { cmd, args, env := noProxy }
     return (out.exitCode, out.stdout, out.stderr, s!"{cmd} {" ".intercalate args.toList}")
   finally
     removeIfPresent tmp
@@ -461,6 +473,31 @@ private def parseListenPort (text : String) : Option Nat :=
 private def readIfPresent (path : String) : IO String :=
   try IO.FS.readFile path
   catch | .noFileOrDirectory .. => pure "" | e => throw e
+
+/-- Every client writes `<db>.quack.used` before a query; the watchdog reads its mtime. -/
+public def usedPath (dbPath : String) : String := dbPath ++ ".quack.used"
+
+/-- A server idle this long is stopped: each holds ~250 MB of buffer pool (measured on rel), one per worktree. -/
+def serverIdleSecs : Nat := 1800
+
+/-- Detached loop beside the server: stops it (`serve --stop`, which checkpoints) once `usedPath` is
+    `serverIdleSecs` old, kills it when the db file is gone (a removed worktree), exits when it is dead. -/
+private def spawnWatchdog (dbPath : String) (srvPid : UInt32) : IO Unit := do
+  -- the env override lets a test see the stop without waiting half an hour
+  let idle := ((← IO.getEnv "LEAN_REFACTOR_IDLE_SECS").bind String.toNat?).getD serverIdleSecs
+  let script :=
+    "setsid sh -c '\n\
+     while sleep \"$5\"; do\n\
+       [ -d \"/proc/$2\" ] || exit 0\n\
+       if [ ! -e \"$3\" ]; then kill \"$2\"; rm -f \"$3.quack\" \"$3.quack.used\"; exit 0; fi\n\
+       [ \"$(head -1 \"$3.quack\" | cut -d\" \" -f3)\" = \"$2\" ] || exit 0\n\
+       [ $(( $(date +%s) - $(stat -c %Y \"$3.quack.used\") )) -lt \"$4\" ] && continue\n\
+       exec \"$1\" serve --stop \"$3\"\n\
+     done\n\
+     ' _ \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" >>\"$3.quack.watch.log\" 2>&1 </dev/null &"
+  let out ← IO.Process.output { cmd := "sh", args := #["-c", script, "_", (← IO.appPath).toString, toString srvPid, dbPath, toString idle, toString (min idle 60)], env := noProxy }
+  unless out.exitCode == 0 do
+    throw <| IO.userError s!"spawning the idle watchdog of {dbPath} failed (exit {out.exitCode}): {out.stderr}"
 
 private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) := do
   if let some dir := (System.FilePath.mk dbPath).parent then
@@ -492,7 +529,7 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
      ' _ \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" >/dev/null 2>&1 </dev/null &\n\
      echo $!"
   let srvPid ← try
-    let spOut ← IO.Process.output { cmd := "bash", args := #["-c", spawnScript, "_", bin, initSql, dbPath, fifo, errLog] }
+    let spOut ← IO.Process.output { cmd := "bash", args := #["-c", spawnScript, "_", bin, initSql, dbPath, fifo, errLog], env := noProxy }
     unless spOut.exitCode == 0 do
       throw <| IO.userError s!"spawning {bin} -agent -json {dbPath} failed (exit {spOut.exitCode}): {spOut.stderr}"
     let some p := spOut.stdout.trimAscii.toString.toNat?
@@ -513,7 +550,9 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
       if let some port := port? then
         let info : ServerInfo := { port, token, pid := srvPid }
         if ← pingServer dbPath info then
-          writeSecretFile (quackPath dbPath) s!"{info.port} {info.token} {info.pid}\n"
+          writeSecretFile (quackPath dbPath) s!"{info.port} {info.token} {info.pid}\n{dbPath}\n"
+          IO.FS.writeFile (usedPath dbPath) ""
+          spawnWatchdog dbPath srvPid
           serverCache.modify (·.insert dbPath info)
           return .ok info
       unless ← isPidAlive srvPid do
@@ -548,13 +587,20 @@ public def ensureServer (dbPath : String) : IO ServerInfo := do
           return info
         if (← isPidAlive info.pid) && (← pidMatchesDb info.pid dbPath) then
           killPid info.pid
-      removeIfPresent (quackPath dbPath)
+    -- `.quack` stays until a new server holds the db lock (its start overwrites it): a pid missing from
+    -- this process's /proc (another pid namespace, e.g. a sandbox) is not a dead server.
+    let old? ← readServerInfo? dbPath
     let bin ← duckdbBin
     let existed := (← System.FilePath.pathExists dbPath) || (← System.FilePath.pathExists (dbPath ++ ".wal"))
     match ← startServerOnce dbPath with
     | .ok info => return info
     | .error errText =>
       let derr? := parseDuckError errText
+      if derr?.any (classifyDuckError .locked) then
+        let srv := match old? with
+          | some i => s!"the Quack server in {quackPath dbPath} (port {i.port}, pid {i.pid}) does not answer this process"
+          | none => s!"{quackPath dbPath} is missing"
+        throw <| IO.userError s!"{dbPath} is locked by another process and {srv}; a process in another network namespace (the Claude Code Bash sandbox) cannot reach a server started outside it, so run this command outside the sandbox: alone, by its full path, with no `cd`, `;`, `&&`, pipe or redirect, so `sandbox.excludedCommands` matches it ({formatDuckStderr errText})"
       if existed && derr?.any (classifyDuckError .openDb) then
         removeDbFiles dbPath
         removeIfPresent (quackPath dbPath)
@@ -594,6 +640,7 @@ public def stopServer (dbPath : String) : IO Unit := do
         killPid info.pid
     removeIfPresent (quackPath dbPath)
     removeIfPresent (dbPath ++ ".quack.err")
+    removeIfPresent (usedPath dbPath)
 
 private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
     (retryTransient : Bool) : IO (Except (String × Option DuckError) String) := do
@@ -603,6 +650,7 @@ private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
   -- `-no-agent` + `SET errors_as_json = true`: `-agent` double-executes Quack-attached DDL/DML in DuckDB v2.0.1.
   let clientSql := s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
   writeSecretFile tmp clientSql
+  IO.FS.writeFile (usedPath dbPath) ""
   try
     let args := #["-no-agent", "-json", "-f", tmp]
     let cmdStr := s!"{bin} {" ".intercalate args.toList}"
@@ -610,11 +658,11 @@ private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
       Except.error (s!"{cmdStr} failed (exit {out.exitCode}): {formatDuckStderr out.stderr}", derr?)
     let rec go : Nat → IO (Except (String × Option DuckError) String)
       | 0 => do
-        let out ← IO.Process.output { cmd := bin, args }
+        let out ← IO.Process.output { cmd := bin, args, env := noProxy }
         if out.exitCode == 0 then return .ok out.stdout
         return fail out (parseDuckError out.stderr)
       | n + 1 => do
-        let out ← IO.Process.output { cmd := bin, args }
+        let out ← IO.Process.output { cmd := bin, args, env := noProxy }
         if out.exitCode == 0 then return .ok out.stdout
         let derr? := parseDuckError out.stderr
         if derr?.any (classifyDuckError .transient) then

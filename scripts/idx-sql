@@ -6,16 +6,19 @@ duckdb="${LEAN_REFACTOR_DUCKDB:-duckdb}"
 db=.lake/build/refactor-index.duckdb
 custom_db=0
 fmt="-json"
+refresh=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) fmt="-noheader -list"; shift ;;
+    # a hook reads the rows as last indexed: the strict refresh fails while an edited module is unbuilt
+    --no-refresh) refresh=0; shift ;;
     --db) [ $# -ge 2 ] || { echo "idx-sql: --db needs a path" >&2; exit 2; }; db=$2; custom_db=1; shift 2 ;;
     -*) echo "idx-sql: unknown option '$1'" >&2; exit 2 ;;
     *) break ;;
   esac
 done
-[ $# -eq 1 ] || { echo "usage: idx-sql [--list] [--db <path>] <sql>" >&2; exit 2; }
+[ $# -eq 1 ] || { echo "usage: idx-sql [--list] [--no-refresh] [--db <path>] <sql>" >&2; exit 2; }
 sql=$1
 
 umask 077
@@ -33,7 +36,9 @@ ensure_srv() {
 }
 
 run_once() {
-  read -r port token _pid < "${db}.quack" || return 1
+  { read -r port token _pid; read -r served; } < "${db}.quack" || return 1
+  : > "${db}.quack.used"
+  [ "$served" = "$(readlink -m "$db")" ] || { echo "idx-sql: ${db}.quack names the server of $served, not $db" >"$err"; return 1; }
   cat > "$tmp" <<EOF
 SET errors_as_json = true;
 LOAD httpfs;
@@ -42,7 +47,8 @@ ATTACH 'quack:localhost:$port' AS r (TOKEN '$token');
 USE r;
 $sql
 EOF
-  "$duckdb" -no-agent $fmt -f "$tmp" 2>"$err"
+  # Quack is localhost only; httpfs fails on a proxy URL with userinfo (the Claude Code sandbox sets one).
+  env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY "$duckdb" -no-agent $fmt -f "$tmp" 2>"$err"
 }
 
 is_repo_db() {
@@ -51,11 +57,12 @@ is_repo_db() {
   [ "$(readlink -m "$db")" = "$(readlink -m .lake/build/refactor-index.duckdb)" ]
 }
 
-if is_repo_db; then
+if [ "$refresh" -eq 1 ] && is_repo_db; then
   db=$("$root/scripts/lean-refactor" freshen)
 fi
 
-[ -f "${db}.quack" ] || ensure_srv
+# a `.quack` copied with `.lake` (a worktree seed) names the original db: start this db's own server
+[ -f "${db}.quack" ] && [ "$(sed -n 2p "${db}.quack")" = "$(readlink -m "$db")" ] || ensure_srv
 rc=0
 run_once || rc=$?
 if [ "$rc" -ne 0 ] && grep -qE "Could not connect to server|Connection refused|Authentication failed|Invalid token|Unauthorized" "$err"; then
