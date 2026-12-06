@@ -1266,35 +1266,45 @@ private def openQualifyEdits (scan : ScannedFile) : Except String (Array Edit) :
     of `new` that does.  A binding site declares its
     text, so it is written relative to its (moved) prefix instead.  Anywhere else — a binder, a field access `x.f`, a local bound at a field —
     the qualifier is relative to something resolution does not see, so only the last component
-    moves, which is sound only when `old` and `new` share their namespace. -/
-private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw) (line : Nat)
-    (old new : Name) (text : String) (survivor := false) (underOpen := false) (moved : List (Name × Name) := [])
+    moves, which is sound only when `old` and `new` share their namespace.
+    An entry of an `open`/`export` list (`opener`, its kind) names `old` relative to the opened
+    namespace: kept while `old` stays, respelled while `new` is in that namespace, else dropped (the
+    answer `""`; `dropOpenEntries` removes the entry), which `renaming` and `export` cannot be.
+    `recorded`: the info trees recorded the site as `old`, so it needs no resolution to say so. -/
+private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw)
+    (old new : Name) (text : String) (survivor := false) (opener : Option SyntaxNodeKind := none)
+    (oldStays := false) (moved : List (Name × Name) := [])
     (nsMoves : List (Name × Name) := []) (removed : List Name := []) (binding := false) (field := false)
-    (lctx : LocalContext := {}) :
+    (recorded := false) (declares := true) (lctx : LocalContext := {}) :
     Except String String := do
-  let some c := commandCtxAt? trees start | .error s!"line {line}: no command scope recorded"
+  let some c := commandCtxAt? trees start | .error "no command scope recorded"
   -- A field access `x.f` reads `f` in the namespace of `x`'s type; when the same batch renames that type
   -- to `new`'s namespace, `x`'s type moves with it, so only the last component moves here too.
   let sameNs := old.getPrefix == new.getPrefix || moved.contains (old.getPrefix, new.getPrefix)
   -- `.c` and the `f` of `x.f` resolve in the namespace of a type, so only the last component moves.
   if text.startsWith "." || field then
     unless sameNs do
-      .error s!"line {line}: `{text}` names `{old}` in its type's namespace, and `{new}` is in another"
+      .error s!"`{text}` names `{old}` in its type's namespace, and `{new}` is in another"
     return s!"{if field then "" else "."}{new.updatePrefix .anonymous}"
   -- `| _ =>` of a `cases … with` is recorded as a use of every constructor it covers; it names none.
   if (Parser.runParserCategory c.env `term text).toOption.any (·.isOfKind ``Lean.Parser.Term.hole) then return text
   let some (explicit, id) := siteIdent? c.env text
-    | .error s!"line {line}: `{text}` does not parse as an identifier"
+    | .error s!"`{text}` does not parse as an identifier"
   -- A part that is a token of the scope (`prefix`) is written `«prefix»`, or the edit does not parse.
   let tokens := Lean.Parser.getTokenTable c.env
   let at_ (n : Name) := (if explicit then "@" else "") ++ n.toStringWithToken (isToken := fun s => (tokens.find? s).isSome)
-  if underOpen then
+  if let some kind := opener then
+    if oldStays then return text
     -- `old` is `N ++ id`; the site names `new` relative to the same `N`.
     let n := movedName nsMoves <|
       (old.components.take (old.components.length - id.components.length)).foldl Name.append .anonymous
-    unless n.isPrefixOf new do
-      .error s!"line {line}: `{text}` is listed relative to `{n}`, and `{new}` is not in it"
-    return at_ (new.replacePrefix n .anonymous)
+    -- A collapse's survivor is another declaration: hiding or opening it changes the scope the
+    -- file's other sites were resolved in, so the entry for `old` goes rather than moving to it.
+    if n.isPrefixOf new && !survivor then return at_ (new.replacePrefix n .anonymous)
+    unless [``Lean.Parser.Command.openHiding, ``Lean.Parser.Command.openOnly].contains kind do
+      .error s!"`{text}` is listed relative to `{n}` by an `open … renaming` or `export`, and `{new}` \
+        is not in `{n}`; rewrite that entry by hand"
+    return ""
   -- A binding site is not resolved: it declares its text inside a prefix — the namespace, or for a
   -- field the structure — which is respelled by its own edit, so `new` is written relative to that.
   if binding then
@@ -1303,10 +1313,12 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw) (
     let p' := movedName nsMoves p
     if p'.isPrefixOf new then return at_ (new.replacePrefix p' .anonymous)
     if p == c.currNamespace then return at_ (`_root_ ++ new)
-    .error s!"line {line}: `{text}` declares `{old}` inside `{p}`, and `{new}` is not in `{p'}`"
-  unless resolvedAt c c.env id == [old] do
+    .error s!"`{text}` declares `{old}` inside `{p}`, and `{new}` is not in `{p'}`"
+  -- A recorded site means `old` even where its text alone resolves to several constants (an
+  -- overloaded short name the elaborator picked by type), so it goes to the candidate search.
+  unless recorded || resolvedAt c c.env id == [old] do
     if sameNs then return at_ (new.updatePrefix id.getPrefix)
-    .error s!"line {line}: `{text}` is not a global name for `{old}`, so it can only keep its \
+    .error s!"`{text}` is not a global name for `{old}`, so it can only keep its \
       qualifier, and `{new}` is in another namespace"
   -- The batch is ONE simultaneous substitution: afterwards the names are those it does not rename away
   -- plus every target, so a target that is another pair's source (a swap, a cycle, a chain) is free.
@@ -1315,16 +1327,18 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw) (
   let present (env : Environment) (n : Name) := env.contains n || env.contains (mkPrivateName env n)
   let declared := present c.env new
   -- A rename's targets are added to resolve against, each only if absent: adding a constant the file
-  -- already declares panics in Lean's `AsyncConsts.add`.  A collapse's survivor must already be in scope.
+  -- already declares panics in Lean's `AsyncConsts.add`.  A collapse's survivor must already be in
+  -- scope; a `--uses-only` target (`declares` false) that exists is resolved against as it stands,
+  -- since only a binding site of `new` can clash with it.
   let env ← if survivor then
       if declared then pure c.env
-      else .error s!"line {line}: the survivor `{new}` is not in scope here"
-    else if declared && !removed.contains new then .error s!"line {line}: `{new}` is already declared"
+      else .error s!"the survivor `{new}` is not in scope here"
+    else if declared && declares && !removed.contains new then .error s!"`{new}` is already declared"
     else targets.foldlM (init := c.env) fun env t => if present env t then pure env else
       match env.addDeclCore 0 0
           (.axiomDecl { name := t, levelParams := [], type := .sort .zero, isUnsafe := false }) none (doCheck := false) with
       | .ok env => pure env
-      | .error _ => .error s!"line {line}: cannot add `{t}` to the scope there to resolve against"
+      | .error _ => .error s!"cannot add `{t}` to the scope there to resolve against"
   let comps := new.components
   let suffixes := (List.range comps.length).reverse.map fun i => (comps.drop i).foldl Name.append .anonymous
   -- Each candidate is resolved in the scope as the batch leaves it: namespaces moved, `removed` gone
@@ -1338,7 +1352,7 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw) (
   let candidates := id :: (if sameNs then [new.updatePrefix id.getPrefix] else []) ++ suffixes
   match candidates.find? resolves with
   | some n => return at_ n
-  | none => .error s!"line {line}: no spelling of `{new}` resolves to it alone in this scope"
+  | none => .error s!"no spelling of `{new}` resolves to it alone in this scope"
 
 /-- The semantic and syntactic passes both see a site that is both a reference and an identifier,
     so the union has to be taken by position or the same span is reported — and counted — twice. -/
@@ -1396,15 +1410,21 @@ private def shadowedAtExpansion (trees : Array Elab.InfoTree) (id : Name) : Bool
       key) the info trees recorded nothing for (`unfold`'s arguments, among others) that resolves,
       in its own command's scope, to that constant and nothing else.
     Each site is then respelled by `spellingFor`.  `withDefinition` picks which edit is wanted:
-    `rename --uses-only` moves the uses, a real rename moves the binding site as well. -/
+    `rename --uses-only` moves the uses, a real rename moves the binding site as well.
+    Each site answers alone: the edits of the sites that have a spelling, and `(line, reason)` for
+    each that has none, so one unspellable site costs only itself. -/
 private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool) (survivor := false)
     (moved : List (Name × Name) := []) (nsMoves : List (Name × Name) := []) (removed : List Name := []) :
-    Except String (Array Edit) := do
+    Array Edit × Array (Nat × String) := Id.run do
   let old := parseName r.declName
   let new := parseName r.replacement
   let defs := sitesNamed scan.references r.declName (·.definition?.toArray)
   let defStarts := defs.map fun d => (scan.fileMap.lspPosToUtf8Pos d.range.start).byteIdx
   let mut sites := sitesNamed scan.references r.declName (·.usages)
+  let recordedStarts := sites.map fun u => (scan.fileMap.lspPosToUtf8Pos u.range.start).byteIdx
+  -- the locals a structure's laws bind under the field's name: no use of the constant, whatever
+  -- a usage row at the same position says
+  let mut locals : Array Nat := #[]
   if withDefinition then
     sites := sites ++ defs
     -- Inside the declaring command a structure's laws see the field as the local the structure
@@ -1419,6 +1439,7 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
         let .fvar id := ti.expr | continue
         let some r := ti.stx.getRange? | continue
         if cr.start ≤ r.start && r.stop ≤ cr.stop && (ti.lctx.find? id).any (·.userName == field) then
+          locals := locals.push r.start.byteIdx
           sites := sites.push { range := ⟨scan.fileMap.utf8PosToLspPos r.start,
             scan.fileMap.utf8PosToLspPos r.stop⟩, parent? := none }
   for (stx, c) in unrecordedIdents scan.fileMap scan.references scan.trees scan.commands do
@@ -1431,6 +1452,7 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
       sites := sites.push { range := ⟨scan.fileMap.utf8PosToLspPos range.start,
         scan.fileMap.utf8PosToLspPos range.stop⟩, parent? := none }
   let mut edits := #[]
+  let mut failures := #[]
   let infos := termInfos scan.trees
   for site in sites do
     let start := scan.fileMap.lspPosToUtf8Pos site.range.start
@@ -1443,10 +1465,10 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
       | none => {}
     -- A name listed by `open N (…)`, `open N hiding …`, `open N renaming …` or `export N (…)` is
     -- written relative to `N`, not to the scope, so it keeps the qualifier it had relative to `N`.
-    let underOpen := match scan.commands.findSome? (syntaxAt start) with
-      | some (_, ps) => ps.any fun p => [``Lean.Parser.Command.openOnly, ``Lean.Parser.Command.openHiding,
-          ``Lean.Parser.Command.openRenaming, ``Lean.Parser.Command.export].contains p.getKind
-      | none => false
+    let opener := match scan.commands.findSome? (syntaxAt start) with
+      | some (_, ps) => (ps.find? fun p => [``Lean.Parser.Command.openOnly, ``Lean.Parser.Command.openHiding,
+          ``Lean.Parser.Command.openRenaming, ``Lean.Parser.Command.export].contains p.getKind).map (·.getKind)
+      | none => none
     -- The `f` of `x.f` is a site inside the identifier `x.f`; of `(e).f` and `e |>.f`, the field of a projection.
     let field := match scan.commands.findSome? (syntaxAt start) with
       | some (s, ps) => (s.isIdent && s.getPos?.any (· < start)) ||
@@ -1456,20 +1478,44 @@ private def renameEdits (scan : ScannedFile) (r : Rename) (withDefinition : Bool
     -- A template body is elaborated where it is USED, in scopes (and, unhygienic, under locals) this
     -- site cannot see, so the only spelling its own scope vouches for there is the full name.
     let template := inTemplate scan start
-    let replacement ← if template && !text.startsWith "." && !field && !underOpen then
-        pure (if (siteIdent? scan.env text).any (·.1) then s!"@{new}" else toString new)
-      else (spellingFor scan.trees start line old new text survivor underOpen moved nsMoves removed
-        (binding := defStarts.contains start.byteIdx) (field := field) (lctx := lctx))
-    unless replacement == text do edits := edits.push { start, stop, line, replacement }
+    let spelled := if template && !text.startsWith "." && !field && opener.isNone then
+        .ok (if (siteIdent? scan.env text).any (·.1) then s!"@{new}" else toString new)
+      else spellingFor scan.trees start old new text survivor opener
+        (oldStays := !withDefinition && !survivor) moved nsMoves removed
+        (binding := defStarts.contains start.byteIdx) (field := field)
+        (recorded := recordedStarts.contains start.byteIdx && !locals.contains start.byteIdx)
+        (declares := withDefinition) (lctx := lctx)
+    match spelled with
+    | .ok replacement => unless replacement == text do edits := edits.push { start, stop, line, replacement }
+    | .error why => unless failures.contains (line, why) do failures := failures.push (line, why)
   -- The `c` of a `.c` the info trees recorded is a second, unrecorded identifier inside that site.
-  return dedupeEdits <| edits.filter fun e => !edits.any fun o =>
-    o.start ≤ e.start && e.stop ≤ o.stop && !(o.start == e.start && o.stop == e.stop)
+  return (dedupeEdits <| edits.filter fun e => !edits.any fun o =>
+    o.start ≤ e.start && e.stop ≤ o.stop && !(o.start == e.start && o.stop == e.stop), failures)
+
+/-- A dropped `open N (…)`/`open N hiding …` entry (`spellingFor`'s `""`) takes one separating space
+    with it; once the batch drops every entry of a list, the list and its ` hiding`/` (…)` go too,
+    leaving `open N`, since an empty list does not parse. -/
+private def dropOpenEntries (scan : ScannedFile) (edits : Array Edit) : Array Edit :=
+  let dropped (i : Syntax) := edits.any fun d => d.replacement.isEmpty && i.getPos? == some d.start
+  dedupeEdits <| edits.map fun e => Id.run do
+    let some (_, ps) := if e.replacement.isEmpty then scan.commands.findSome? (syntaxAt e.start) else none
+      | return e
+    let some list := ps.find? fun p =>
+        [``Lean.Parser.Command.openHiding, ``Lean.Parser.Command.openOnly].contains p.getKind
+      | return e
+    if (identsIn list).toList.drop 1 |>.all dropped then
+      if let (some s, some t) := (list[0].getTailPos?, list.getTailPos?) then return { e with start := s, stop := t }
+    let s := spacesBefore scan.source e.start
+    if s != e.start then return { e with start := s }
+    let mut t := e.stop
+    while String.Pos.Raw.extract scan.source t ⟨t.byteIdx + 1⟩ == " " do t := ⟨t.byteIdx + 1⟩
+    return { e with stop := t }
 
 /-- The conflict check every batch of renames must pass: two renames claiming the SAME span with
     different replacements is refused and the caller told to run them separately.  Identical
     claims are just the duplicate they look like, and collapse. -/
-private def batchRenameEdits (scan : ScannedFile) (renames : Array Rename) (withDefinition : Bool) :
-    Except String (Array Edit) := do
+private def batchRenameEdits (scan : ScannedFile) (renames : Array Rename) (withDefinition : Bool)
+    (survivor := false) : Except String (Array Edit × Array (Nat × String)) := do
   let moved := renames.toList.map fun r => (parseName r.declName, parseName r.replacement)
   -- A moved declaration's NAMESPACE moves with it when the batch also moves a member of it into the
   -- new one: then the headers and `open`s naming it move too, and every old name is gone.
@@ -1477,8 +1523,11 @@ private def batchRenameEdits (scan : ScannedFile) (renames : Array Rename) (with
     moved.any fun (m, m') => m != o && o.isPrefixOf m && m' == m.replacePrefix o w else []
   let removed := if withDefinition then moved.map (·.1) else []
   let mut kept : Array (String × Edit) := (← namespaceEdits scan nsMoves).map ("a namespace slot", ·)
+  let mut failures := #[]
   for r in renames do
-    for edit in ← renameEdits scan r withDefinition (moved := moved) (nsMoves := nsMoves) (removed := removed) do
+    let (edits, failed) := renameEdits scan r withDefinition survivor moved nsMoves removed
+    failures := failures ++ failed
+    for edit in edits do
       match kept.find? fun (_, other) => other.start == edit.start && other.stop == edit.stop with
       | some (first, other) =>
           if other.replacement != edit.replacement then
@@ -1486,7 +1535,10 @@ private def batchRenameEdits (scan : ScannedFile) (renames : Array Rename) (with
               {edit.line}, to `{other.replacement}` and `{edit.replacement}`; run those two \
               renames separately"
       | none => kept := kept.push (r.declName, edit)
-  return kept.map (·.2)
+  return (dropOpenEntries scan (kept.map (·.2)), failures)
+
+private def reportFailures (path : String) (failures : Array (Nat × String)) : IO Unit := do
+  for (line, why) in failures do IO.eprintln s!"{path}:{line}: {why}"
 
 /-- The lines `reportEdits` prints, as data: the index path collects them into the output shape a
     forked child would have produced, so both paths print the identical report. -/
@@ -1521,16 +1573,22 @@ private def renameReferences (path moduleName : String) (renames : Array Rename)
   match ← scanFile path moduleName with
   | .error code => return code
   | .ok scan =>
-    let some edits ←
+    let some (edits, failures) ←
       okOr s!"{path}: " (batchRenameEdits scan renames (withDefinition := false)) | return 1
+    -- The old name stays, so each site is an edit of its own: the sites with a spelling are written,
+    -- and the file still exits 1 for the ones without.
+    reportFailures path failures
+    let failed : UInt32 := if failures.isEmpty then 0 else 1
     let pats := patternRanges (termInfos scan.trees)
     let (inP, inT) := edits.partition fun e => pats.any fun r => r.start ≤ e.start && e.stop ≤ r.stop
     if inPattern?.isSome then
       IO.println s!"{path}: {inT.size} use(s) in term position, {inP.size} in pattern position"
     let edits := match inPattern? with | some true => inP | some false => inT | none => edits
-    if edits.isEmpty then IO.println s!"{path}: no reference to {renameList renames}"; return 0
+    if edits.isEmpty then
+      if failures.isEmpty then IO.println s!"{path}: no reference to {renameList renames}"
+      return failed
     reportEdits path scan.source edits
-    unless apply do IO.println "preview only; pass --apply to write"; return 0
+    unless apply do IO.println "preview only; pass --apply to write"; return failed
     let updated := applyEdits scan.source (independentEdits edits).1
     IO.FS.writeFile path updated
     unless ← elaboratesCleanly scan.env path updated do
@@ -1538,7 +1596,7 @@ private def renameReferences (path moduleName : String) (renames : Array Rename)
       IO.eprintln s!"{path}: renaming {renameList renames} does not elaborate; restored"
       return 1
     IO.println s!"applied {edits.size} rename(s) to {path}"
-    return 0
+    return failed
 
 /-- Everything `lake` writes for the module compiled from `path`.  A build under a rolled-back edit
     leaves artefacts that match no source, and the `module` system makes that fatal rather than
@@ -2541,8 +2599,12 @@ private def renameDeclStage (path stagePath : String) (renames : Array Rename) :
   match ← scanFile path moduleName with
   | .error code => return code
   | .ok scan =>
-    let some edits ←
+    let some (edits, failures) ←
       okOr s!"{path}: " (batchRenameEdits scan renames (withDefinition := true)) | return 1
+    -- The old name goes, so a site left on it cannot build: every failing site is named, and the
+    -- file is not staged.
+    reportFailures path failures
+    unless failures.isEmpty do return 1
     if edits.isEmpty then IO.println s!"{path}: no reference to {renameList renames}"; return 3
     reportEdits path scan.source edits
     let updated := applyEdits scan.source (independentEdits edits).1
@@ -2666,8 +2728,11 @@ private def collapseStage (path stagePath declName replacement : String) (dropCa
     IO UInt32 := do
   let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
   let scan ← match ← scanFile path moduleName with | .ok scan => pure scan | .error code => return code
-  let some uses ← okOr s!"{path}: "
-      (renameEdits scan { declName, replacement } (withDefinition := false) (survivor := true)) | return 1
+  let some (uses, failures) ← okOr s!"{path}: "
+      (batchRenameEdits scan #[{ declName, replacement }] (withDefinition := false) (survivor := true)) | return 1
+  -- `declName` is deleted, so a site left on it cannot build: every failing site is named.
+  reportFailures path failures
+  unless failures.isEmpty do return 1
   let declares := !(sitesNamed scan.references declName (·.definition?.toArray)).isEmpty
   let mut edits := #[]
   let mut span? := none
