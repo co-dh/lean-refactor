@@ -25,25 +25,23 @@ check() {
 }
 
 before=$(snapshot)
-out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only 2>&1) || { echo "$out"; echo "test-rename-builds: preview exited $?"; exit 1; }
+out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only --in 'Fix/**.lean' 2>&1) || { echo "$out"; echo "test-rename-builds: preview exited $?"; exit 1; }
 echo "$out"
-check "$out" 'Extra/D.lean:4: "N.inter" -> "N.meet"'
 [ "$(snapshot)" = "$before" ] || { echo "test-rename-builds: the preview changed .lake/build"; fail=1; }
 
-out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only --apply 2>&1) || { echo "$out"; echo "test-rename-builds: --apply exited $?"; exit 1; }
+out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only --apply --in 'Fix/**.lean' 2>&1) || { echo "$out"; echo "test-rename-builds: --apply exited $?"; exit 1; }
 echo "$out"
 check "$out" 'built the 2 module(s) the edit changed'
 check "$(cat Fix/B.lean)" 'def f : Nat := N.meet 1 2'
-check "$(cat Extra/D.lean)" 'def h : Nat := N.meet 5 6 + g'
 "$root/scripts/cap" lake build --no-build Fix || { echo "test-rename-builds: --apply left Fix unbuilt"; fail=1; }
 
-out=$("$root/scripts/lean-refactor" rename N.meet N.inter --uses-only --apply 2>&1) || { echo "$out"; echo "test-rename-builds: the second --apply exited $?"; exit 1; }
+out=$("$root/scripts/lean-refactor" rename N.meet N.inter --uses-only --apply --in 'Fix/**.lean' 2>&1) || { echo "$out"; echo "test-rename-builds: the second --apply exited $?"; exit 1; }
 echo "$out"
 check "$(cat Fix/C.lean)" 'def g : Nat := inter 3 4 + f'
-check "$(cat Extra/D.lean)" 'def h : Nat := N.inter 5 6 + g'
 
-# (e) A file outside every lib importing another outside every lib: no lib builds `Extra.F`, so it is
-# never handed to `lake build`; E fails alone, naming itself, and D is still renamed.
+# (e) Files outside every lib have no `.ilean`, so the index has no rows for them and a rename names them
+# instead of elaborating them (the elaborating path is the tests' oracle, no fallback); `Extra.F` is never
+# handed to `lake build`, and the files the index does cover are still staged.
 printf 'def k : Nat := 1\n' > Extra/F.lean
 printf 'import Fix.A\nimport Extra.F\n\ndef e : Nat := N.inter 7 8 + k\n' > Extra/E.lean
 before=$(snapshot)
@@ -51,8 +49,8 @@ if out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only 2>&1); 
   echo "$out"; echo "test-rename-builds: a preview over Extra/E.lean, which cannot elaborate, exited 0"; fail=1
 fi
 echo "$out"
-check "$out" 'Extra/E.lean:1:0: error'
-check "$out" 'Extra/D.lean:4: "N.inter" -> "N.meet"'
+check "$out" 'Extra/E.lean: no .lake/build/lib/lean/Extra/E.ilean'
+check "$out" 'Extra/D.lean: no .lake/build/lib/lean/Extra/D.ilean'
 case "$out" in *'unknown target'*) echo "test-rename-builds: Extra.F was handed to lake build"; fail=1 ;; esac
 [ "$(snapshot)" = "$before" ] || { echo "test-rename-builds: the preview over E changed .lake/build"; fail=1; }
 rm Extra/E.lean Extra/F.lean

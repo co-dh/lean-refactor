@@ -1394,6 +1394,10 @@ private def scanFile (path moduleName : String) : IO (Except UInt32 ScannedFile)
                patterns := patternRanges (termInfos trees), shadowed := expansionShadowed trees,
                isToken := fun c s => (Lean.Parser.getTokenTable c.env).find? s |>.isSome }
 
+/-- Set by `--no-index`: the run has no index rows, so each file is scanned by elaborating it (the
+    children are told through `LEAN_REFACTOR_FORCE_ELAB`, which `scanFileFor` reads). -/
+initialize elaborateSites : IO.Ref Bool ← IO.mkRef false
+
 private def namePair (r : Rename) : Name × Name := (parseName r.declName, parseName r.replacement)
 
 /-- The same `ScannedFile`, read from the index rows instead of elaborated: the `.ilean` for the
@@ -1402,7 +1406,7 @@ private def namePair (r : Rename) : Name × Name := (parseName r.declName, parse
     cannot decide is an error naming it. -/
 private def scanFileFor (path moduleName : String) (renames : Array (Name × Name)) :
     IO (Except UInt32 ScannedFile) := do
-  if (← IO.getEnv "LEAN_REFACTOR_FORCE_ELAB").isSome then return ← scanFile path moduleName
+  if (← IO.getEnv "LEAN_REFACTOR_FORCE_ELAB").isSome || (← elaborateSites.get) then return ← scanFile path moduleName
   let source ← IO.FS.readFile path
   unless ← System.FilePath.pathExists (ileanPath moduleName) do
     IO.eprintln s!"{path}: no {ileanPath moduleName}: {moduleName} did not build, so the index has no rows for it; fix its errors, build it, run `lean-refactor index`"
@@ -1672,19 +1676,24 @@ private def reportOutputs (outputs : Array IO.Process.Output) : IO UInt32 := do
     if output.exitCode != 0 then status := output.exitCode
   return status
 
+/-- The children's environment, told when this run scans by elaborating (`--no-index`). -/
+private def childEnvFor : IO (Array (String × Option String)) := do
+  let env ← childEnv
+  return if ← elaborateSites.get then env.push ("LEAN_REFACTOR_FORCE_ELAB", some "1") else env
+
 /-- Run one subcommand in a child process.
 
     The child is THIS binary (`IO.appPath`), not `lake exe lean-refactor`: lake re-resolves the
     package on every invocation, which measured 110 ms of the 305 ms a small file costs, and the
     parent is by construction the up-to-date build that a `lake exe` would have selected. -/
 private def spawnSelf (args : Array String) : IO IO.Process.Output := do
-  IO.Process.output { cmd := (← IO.appPath).toString, args, env := ← childEnv }
+  IO.Process.output { cmd := (← IO.appPath).toString, args, env := ← childEnvFor }
 
 /-- `spawnSelf` with the child's stderr passed straight through, so a staging child's progress lines
     show while it runs instead of after it exits; its stdout is still collected. -/
 private def spawnSelfStreaming (args : Array String) : IO IO.Process.Output := do
   let child ← IO.Process.spawn
-    { cmd := (← IO.appPath).toString, args, stdout := .piped, stderr := .inherit, stdin := .null, env := ← childEnv }
+    { cmd := (← IO.appPath).toString, args, stdout := .piped, stderr := .inherit, stdin := .null, env := ← childEnvFor }
   let stdout ← child.stdout.readToEnd
   return { exitCode := ← child.wait, stdout, stderr := "" }
 
@@ -4922,6 +4931,7 @@ private def renameModules (renames : Array (String × String)) (apply : Bool) : 
     machineries and could only report the outcome of one. -/
 private def renameAll (selector? : Option String) (renames : Array Rename)
     (apply usesOnly noIndex : Bool) (inPattern? : Option Bool := none) : IO UInt32 := do
+  if noIndex then elaborateSites.set true
   let dbPath? ← if noIndex then pure none else refreshedIndex?
   let mut kinds := #[]
   for r in renames do
