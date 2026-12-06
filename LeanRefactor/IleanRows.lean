@@ -10,8 +10,7 @@ namespace LeanRefactor.IleanRows
 /-- The rows one module's `.ilean` produces. Each string is one record: the cell values joined by
     `LeanRefactor.Db.fieldSep`. -/
 public structure Rows where
-  declRanges : Array String
-  useSites   : Array String
+  useSites : Array String
 
 /-- One `use_site` record: the constant's name and DEFINING module, the module owning the
     occurrence, the location, the enclosing declaration, and whether the site is the binding
@@ -27,15 +26,6 @@ private def useSiteRow (name declModule module : String) (loc : Lsp.RefInfo.Loca
 public def ofIlean (ileanPath : System.FilePath) : IO Rows := do
   let ilean ← Ilean.load ileanPath
   let module := ilean.module.toString
-  let declRanges : Array String := Id.run do
-    let mut rows := #[]
-    for (name, d) in ilean.decls do
-      rows := rows.push <| String.intercalate Db.fieldSep #[name, module,
-        toString d.rangeStartPosLine, toString d.rangeStartPosCharacter,
-        toString d.rangeEndPosLine, toString d.rangeEndPosCharacter,
-        toString d.selectionRangeStartPosLine, toString d.selectionRangeStartPosCharacter,
-        toString d.selectionRangeEndPosLine, toString d.selectionRangeEndPosCharacter].toList
-    rows
   let useSites : Array String := Id.run do
     let mut rows := #[]
     for (ident, info) in ilean.references do
@@ -47,6 +37,6 @@ public def ofIlean (ileanPath : System.FilePath) : IO Rows := do
           for loc in info.usages do
             rows := rows.push (useSiteRow name declModule module loc false)
     rows
-  pure { declRanges, useSites }
+  pure { useSites }
 
 end LeanRefactor.IleanRows

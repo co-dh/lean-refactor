@@ -259,17 +259,15 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
   if ← rebuildMixed cmp.2.1 then cmp ← compare dbPath "." packages me
   let (_, stale, removed, orphaned) := cmp
   deletePartitions dbPath (stale.map (·.name) ++ removed)
-  let mut declRanges := #[]
   let mut useSites := #[]
   for m in stale do
     let rows ← IleanRows.ofIlean (System.FilePath.mk buildDir / System.FilePath.mk m.relPath)
-    declRanges := declRanges ++ rows.declRanges
     useSites := useSites ++ rows.useSites
   -- ONE import for the whole stale set: the memory rule of this project is one environment per
   -- refresh, never one per module.
   -- One import for the whole batch means one unimportable module takes the batch with it, so say
   -- which repository state caused it rather than letting Lean's bare search-path error surface.
-  let oleanRows ← if stale.isEmpty then pure { declInfos := #[], deps := #[], imports := #[] } else
+  let oleanRows ← if stale.isEmpty then pure { declInfos := #[], declRanges := #[], deps := #[], imports := #[] } else
     try OleanRows.ofModules (stale.map (·.srcName))
     catch e => throw <| IO.userError s!"cannot import the modules to index: {e}\n\
       the build directory holds an artefact whose imports no longer resolve; \
@@ -280,7 +278,7 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
   -- `lake exe`: the parent is by construction the up-to-date build.  A child that dies leaves its
   -- module without hashes, so the next refresh retries it, and the refresh throws naming it.
   let self := (← IO.appPath).toString
-  Db.importRows dbPath "decl_range" declRanges
+  Db.importRows dbPath "decl_range" oleanRows.declRanges
   Db.importRows dbPath "use_site" useSites
   Db.importRows dbPath "decl_info" oleanRows.declInfos
   Db.importRows dbPath "dep" oleanRows.deps

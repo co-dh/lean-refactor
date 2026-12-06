@@ -11,7 +11,8 @@ namespace LeanRefactor.OleanRows
     `LeanRefactor.Db.fieldSep`. -/
 public structure Rows where
   declInfos : Array String
-  deps      : Array String
+  declRanges : Array String
+  deps     : Array String
   imports   : Array String
 
 /-- Kind string for a constant, or `none` for recursors and quotients, which belong to their inductive
@@ -199,10 +200,32 @@ private def moduleConstants (datas : Array ModuleData) : Std.HashMap Name Consta
   let byName : Std.HashMap Name ConstantInfo := {}
   datas.foldl (fun m data => data.constants.foldl (fun m ci => m.insert ci.name ci) m) byName
 
+/-- The `declRangeExt` entries one module part stores: `(name, ranges)` for EVERY declaration Lean
+    recorded a range for, which is what `findDeclarationRanges?` answers from.  Read from the module
+    data, where its entries are plain `Name × DeclarationRanges`.  (The `.ilean` `decls` are no
+    substitute: they hold only declarations that CONTAIN a reference, so a structure, a field or a
+    reference-free def had no row.) -/
+private unsafe def declRangesUnsafe (d : ModuleData) : Array (Name × DeclarationRanges) :=
+  match d.entries.find? (·.1 == `Lean.declRangeExt) with
+  | some (_, es) => unsafeCast es
+  | none => #[]
+
+@[implemented_by declRangesUnsafe] private opaque declRangesOf (d : ModuleData) : Array (Name × DeclarationRanges)
+
+/-- One `decl_range` record, in the 0-based line and UTF-16 column coordinates the `.ilean` uses. -/
+private def declRangeRow (name : Name) (mod : Name) (r : DeclarationRanges) : String :=
+  let d := Lean.Lsp.DeclInfo.ofDeclarationRanges r
+  String.intercalate Db.fieldSep [toString name, toString mod,
+    toString d.rangeStartPosLine, toString d.rangeStartPosCharacter,
+    toString d.rangeEndPosLine, toString d.rangeEndPosCharacter,
+    toString d.selectionRangeStartPosLine, toString d.selectionRangeStartPosCharacter,
+    toString d.selectionRangeEndPosLine, toString d.selectionRangeEndPosCharacter]
+
 /-- Read each module's `.olean` under `buildDir` — no environment, no imports, no search path — and produce its
     rows. A module whose `.olean` is missing or unreadable is skipped, not an error. -/
 public def ofModules (modules : Array Name) (buildDir : String := Db.buildDir) : IO Rows := do
   let mut declInfos := #[]
+  let mut declRanges := #[]
   let mut deps := #[]
   let mut imports := #[]
   for mod in modules do
@@ -229,6 +252,13 @@ public def ofModules (modules : Array Name) (buildDir : String := Db.buildDir) :
     -- for one edge, and the table's key refuses the second.
     for dst in (datas[0]!.imports.map (·.module)).toList.eraseDups do
       imports := imports.push s!"{toString mod}{Db.fieldSep}{toString dst}"
+    -- A name already seen keeps its first range, as `addDeclarationRanges` does.
+    let mut seen : Std.HashSet Name := ∅
+    for data in datas do
+      for (n, r) in declRangesOf data do
+        unless seen.contains n do
+          seen := seen.insert n
+          declRanges := declRanges.push (declRangeRow n mod r)
     let consts := moduleConstants datas
     for ci in consts.valuesArray do
       let some kind := kindOf ci | continue
@@ -270,6 +300,6 @@ public def ofModules (modules : Array Name) (buildDir : String := Db.buildDir) :
         deps := deps.push s!"{name}{Db.fieldSep}{toString dst}{Db.fieldSep}{toString mod}\
           {Db.fieldSep}{if inType.contains dst then "1" else "0"}\
           {Db.fieldSep}{if inValue.contains dst then "1" else "0"}"
-  return { declInfos, deps, imports }
+  return { declInfos, declRanges, deps, imports }
 
 end LeanRefactor.OleanRows
