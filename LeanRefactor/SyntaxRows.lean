@@ -284,4 +284,19 @@ public def ofFile (path moduleName : String) (skipRuns : Bool) : IO (Option Rows
                   Db.row #[moduleName, toString n.id, toString n.parent, n.kind, toString n.b0, toString n.b1,
                            Db.cell n.hash, toString n.nodes]) }
 
+/-- The oracle of `scripts/test-rename-rows.sh`: elaborate `path` and print every way the stored
+    `rn_*` rows of `moduleName` differ from the elaboration (`RenameRows.check`); the exit code is the count. -/
+public def checkRenameRows (dbPath path moduleName : String) : IO UInt32 := do
+  let source ← IO.FS.readFile path
+  initSearchPath (← findSysroot)
+  let (inputCtx, _, frontend) ← match ← Elaborate.frontendOf path source moduleName.toName
+      (adjust := (debug.skipKernelTC.set · true)) with
+    | .ok result => pure result
+    | .error e => throw <| IO.userError s!"{path}: cannot elaborate (parsed header: {e.parsed})"
+  let trees := frontend.commandState.infoState.trees.toArray
+  let (references, _) ← (Server.findModuleRefs inputCtx.fileMap trees).toLspModuleRefs
+  let bad ← RenameRows.check dbPath moduleName frontend.commandState.env inputCtx.fileMap references trees frontend.commands
+  for b in bad do IO.println b
+  return bad.size.toUInt32
+
 end LeanRefactor.SyntaxRows

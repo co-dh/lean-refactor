@@ -5789,6 +5789,10 @@ def main (args : List String) : IO UInt32 := do
       IO.print (Db.groupSep.intercalate ([rows.nodes, rows.stmts, rows.refs, rows.opens, rows.attrs, rows.scopes, rows.sites].map
         (Db.recordSep.intercalate ·.toList)))
       return 0
+  -- The oracle of `scripts/test-rename-rows.sh`; not in the usage.
+  | ["check-rename-rows", path] =>
+      let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
+      return ← SyntaxRows.checkRenameRows (← Db.locate).db path (toString moduleName)
   | ["uses", declName] => return ← usesReport declName
   | ["inspect", declName] => return ← inspectReport selector? declName
   | ["stmt", fragment] => return ← stmtReport fragment

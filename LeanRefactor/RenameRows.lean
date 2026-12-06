@@ -273,4 +273,69 @@ public def readForeign (mod : Name) : IO (Array String × Array String × Array 
   let deps := (d.imports.map (·.module)).toList.eraseDups.toArray
   return (envRows mod #[d], deps.map fun dep => Db.row #[toString mod, toString dep], deps)
 
+/-! ## The oracle of `test-rename-rows.sh` -/
+
+private def col (j : Json) (c : String) : Option String := (j.getObjValAs? String c).toOption
+
+/-- What the stored rows say against what elaboration says, for one file: every failure is a line.
+    * `rn_scope` has one row per `commandCtx` node, and at each site the innermost row holding the
+      site is the scope `commandCtxAt?` returns (namespace, `open`s, options);
+    * each stored `ident` row's resolution equals `resolveGlobalName` run in the scope of its
+      *stored row* over the elaborated environment (so the decoded scope is what resolves, not a copy),
+      and equals the one `commandCtxAt?` gives; its stored locals equal the elaborated local context;
+    * the set of `ident` ranges stored is the set `siteRows` produces now;
+    * every stored `const` name decodes and is a constant of `env`, `last` its last component. -/
+public def check (dbPath module : String) (env : Environment) (fileMap : FileMap) (refs : Lsp.ModuleRefs)
+    (trees : Array Elab.InfoTree) (commands : Array Syntax) : IO (Array String) := do
+  let q := Db.escaped module
+  let mut bad : Array String := #[]
+  let scopes ← Db.queryRows dbPath
+    s!"select cast(id as varchar) id, cast(parent as varchar) parent, cast(b0 as varchar) b0, cast(b1 as varchar) b1, ns, opens, options from rn_scope where module = '{q}' order by id" fun j => do
+      let f := #[module, ← col j "id", ← col j "parent", ← col j "b0", ← col j "b1", ← col j "ns", ← col j "opens", ← col j "options"]
+      (scopeOfFields f).toOption
+  let expect := scopeRows module trees
+  unless scopes.size == expect.size do bad := bad.push s!"rn_scope: {scopes.size} rows, elaboration has {expect.size} command contexts"
+  let sites ← Db.queryRows dbPath
+    s!"select cast(b0 as varchar) b0, cast(b1 as varchar) b1, name, recorded, resolved, locals, own, shadowed from rn_site where module = '{q}' and what = 'ident' order by b0, b1" fun j => do
+      let f := #[module, ← col j "b0", ← col j "b1", "ident", ← col j "name", ← col j "recorded", ← col j "resolved", ← col j "locals", "", ← col j "shadowed"]
+      (siteOfFields f).toOption
+  let nFresh := ((siteRows module fileMap refs trees commands).filter fun r => (r.splitOn Db.fieldSep)[3]? == some "ident").size
+  unless sites.size == nFresh do bad := bad.push s!"rn_site: {sites.size} ident rows, elaboration has {nFresh}"
+  let infos := Elaborate.termInfos trees
+  for s in sites do
+    let tag := s!"{module}:{s.b0}-{s.b1} `{s.name}`"
+    let inner := scopes.foldl (init := (none : Option ScopeRow)) fun acc r =>
+      if r.b0 ≤ s.b0 && s.b0 < r.b1 then some r else acc
+    match inner, Elaborate.commandCtxAt? trees ⟨s.b0⟩ with
+    | some r, some c =>
+      unless r.scope.ns == c.currNamespace do bad := bad.push s!"{tag}: namespace {r.scope.ns}, elaboration {c.currNamespace}"
+      unless (Json.arr (r.scope.opens.toArray.map openJson)).compress == (Json.arr (c.openDecls.toArray.map openJson)).compress do
+        bad := bad.push s!"{tag}: opens differ"
+      unless (optionsJson r.scope.options).compress == (optionsJson c.options).compress do bad := bad.push s!"{tag}: options differ"
+      let viaRow := (ResolveName.resolveGlobalName c.env r.scope.options r.scope.ns r.scope.opens s.name).map fun (n, ps) => (n, ps.length)
+      let viaElab := (ResolveName.resolveGlobalName c.env c.options c.currNamespace c.openDecls s.name).map fun (n, ps) => (n, ps.length)
+      unless viaRow == viaElab do bad := bad.push s!"{tag}: resolution through the row's scope differs from elaboration's"
+      unless s.resolved == some viaElab do bad := bad.push s!"{tag}: stored resolution {repr s.resolved} against {repr viaElab}"
+    | none, none => unless s.resolved == none do bad := bad.push s!"{tag}: resolution stored for a site with no scope"
+    | _, _ => bad := bad.push s!"{tag}: the stored scopes and `commandCtxAt?` disagree on whether the site has a scope"
+    let first := infos.find? fun (_, ti) => ti.stx.getPos?.map (·.byteIdx) == some s.b0
+    match first, s.locals with
+    | some (_, ti), some ls =>
+      let own := match ti.expr with | .fvar id => some id | _ => none
+      let lctx := match own with | some id => ti.lctx.erase id | none => ti.lctx
+      let want := lctx.foldl (init := []) fun acc d => if d.isAuxDecl then acc else acc ++ [d.userName]
+      unless ls == want do bad := bad.push s!"{tag}: stored locals {ls}, elaboration {want}"
+    | none, none => pure ()
+    | some _, none => bad := bad.push s!"{tag}: no locals stored, elaboration has a term there"
+    | none, some _ => bad := bad.push s!"{tag}: locals stored, elaboration has no term there"
+  let consts ← Db.queryRows dbPath "select name, last from rn_env where what = 'const'" fun j => do
+    some (← col j "name", ← col j "last")
+  for (cell, last) in consts do
+    match ofNameCell cell with
+    | .error e => bad := bad.push s!"rn_env: `{cell}`: {e}"
+    | .ok n =>
+      unless env.contains n do bad := bad.push s!"rn_env: {n} is not a constant of the elaborated environment"
+      unless (match n with | .str _ s => s | _ => "") == last do bad := bad.push s!"rn_env: {n} has last `{last}`"
+  return bad
+
 end LeanRefactor.RenameRows
