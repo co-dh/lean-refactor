@@ -157,6 +157,9 @@ public def headerEnv (path : String) (header : Elab.HeaderSyntax) (messages : Me
   let opts := setup.options.toOptions
   let table := Elab.Command.commandElabAttribute.tableRef
   let builtins ← table.get
+  -- `withImporting` switches initializer execution off after every import, so a second import in
+  -- this process (a verification after the first elaboration) must switch it on again
+  unsafe enableInitializersExecution
   let (env, messages) ← try
       for (kind, run) in elaborateOnly skipRuns do
         Elab.Command.commandElabAttribute.addBuiltin kind (`LeanRefactor.elaborateOnly ++ kind) run

@@ -554,6 +554,12 @@ private partial def messageHintEdits (data : MessageData) (fileMap : FileMap) : 
       pure edits
   | _ => pure #[]
 
+/-- The options the module's build runs under (lakefile `leanOptions`, e.g. `relaxedAutoImplicit`),
+    from the setup of `env`'s main module: `frontendOf` elaborates under them, so a re-elaboration
+    under `{}` reports errors the build does not (and the reverse). -/
+private def moduleOptions (env : Environment) (path : String) : IO Options :=
+  return (← Elaborate.setupOf path env.mainModule).options.toOptions
+
 /-- Re-elaborate `source` (against the already-imported `env`) and return its errors.  Used to reject
     an edit that would break the build — chiefly an unused-variable *false positive* (a binder the
     linter flags yet a `letI`/`haveI` body actually uses) or a parameter referenced by name at a call
@@ -565,7 +571,7 @@ private def elaborationErrors (env : Environment) (path source : String) :
   let errorsOf (log : MessageLog) : IO (Array (Position × String)) :=
     (log.toList.filter (·.severity == .error)).toArray.mapM fun m => return (m.pos, ← m.toString)
   if headerMessages.hasErrors then return ← errorsOf headerMessages
-  let frontend ← Elab.IO.processCommands ctx parserState (Elab.Command.mkState env {} {})
+  let frontend ← Elab.IO.processCommands ctx parserState (Elab.Command.mkState env {} (← moduleOptions env path))
   errorsOf frontend.commandState.messages
 
 /-- `source` elaborated against `env` with no options, as `elaborationErrors` elaborates it, kept
@@ -718,16 +724,22 @@ private def elaborateFile (path : String) : IO (String × FileMap × Array Synta
         throw <| IO.userError s!"{path}: imports failed to elaborate"
   pure (source, ctx.fileMap, frontend.commands, frontend.commandState.env)
 
-/-- Re-elaborate a whole file (imports included) from candidate `source` text. -/
+/-- Re-elaborate a whole file (imports included) from candidate `source` text.  Every refusal prints
+    its cause on stderr, naming the file: a bare "does not elaborate" hides which message decided. -/
 private def fileElaboratesCleanly (path source : String) : IO Bool := do
   claimElaboration path
   let ctx := Parser.mkInputContext source path
-  let (header, parserState, messages) ← Parser.parseHeader ctx
-  if messages.hasErrors then return false
+  let (header, _, messages) ← Parser.parseHeader ctx
+  let report (what : String) (log : MessageLog) : IO Bool := do
+    for m in log.toList.filter (·.severity == .error) do IO.eprintln s!"{path}: {what}: {← m.toString}"
+    return false
+  if messages.hasErrors then return ← report "header does not parse" messages
   let moduleName := match moduleNameOfPath path with | .ok n => n | .error _ => path
   let (env, messages, _) ← Elaborate.headerEnv path header messages ctx (parseName moduleName)
-  if messages.hasErrors then return false
-  elaboratesCleanly env path source
+  if messages.hasErrors then return ← report "imports do not load" messages
+  let errors ← elaborationErrors env path source
+  for (_, e) in errors do IO.eprintln s!"{path}: {e}"
+  return errors.isEmpty
 
 /-- Namespace in force after `cmd`, given the namespace before it and the stack of enclosing scopes.
     `section` is tracked too: it consumes an `end`, so ignoring it would pop the wrong scope. -/
