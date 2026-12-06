@@ -36,7 +36,9 @@ ensure_srv() {
 }
 
 run_once() {
-  read -r port token _pid < "${db}.quack" || return 1
+  { read -r port token _pid; read -r served; } < "${db}.quack" || return 1
+  : > "${db}.quack.used"
+  [ "$served" = "$(readlink -m "$db")" ] || { echo "idx-sql: ${db}.quack names the server of $served, not $db" >"$err"; return 1; }
   cat > "$tmp" <<EOF
 SET errors_as_json = true;
 LOAD httpfs;
@@ -59,7 +61,8 @@ if [ "$refresh" -eq 1 ] && is_repo_db; then
   db=$("$root/scripts/lean-refactor" freshen)
 fi
 
-[ -f "${db}.quack" ] || ensure_srv
+# a `.quack` copied with `.lake` (a worktree seed) names the original db: start this db's own server
+[ -f "${db}.quack" ] && [ "$(sed -n 2p "${db}.quack")" = "$(readlink -m "$db")" ] || ensure_srv
 rc=0
 run_once || rc=$?
 if [ "$rc" -ne 0 ] && grep -qE "Could not connect to server|Connection refused|Authentication failed|Invalid token|Unauthorized" "$err"; then

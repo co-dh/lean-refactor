@@ -426,13 +426,18 @@ private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
   let raw ← try IO.FS.readFile path
     catch | .noFileOrDirectory .. => return none | e => throw e
   let trimmed := raw.trimAscii.toString
-  let parts := (trimmed.splitOn " ").filter (!·.isEmpty)
-  match parts with
-  | [pStr, tok, pidStr] =>
-    match pStr.toNat?, pidStr.toNat? with
-    | some port, some pid => return some { port, token := tok, pid := UInt32.ofNat pid }
-    | _, _ => throw <| IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
-  | _ => throw <| IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
+  let bad := IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
+  match trimmed.splitOn "\n" with
+  | [head, served] =>
+    -- a `.quack` copied with `.lake` (a worktree seed) names the original's server: not this db's
+    if served != dbPath then return none
+    match (head.splitOn " ").filter (!·.isEmpty) with
+    | [pStr, tok, pidStr] =>
+      match pStr.toNat?, pidStr.toNat? with
+      | some port, some pid => return some { port, token := tok, pid := UInt32.ofNat pid }
+      | _, _ => throw bad
+    | _ => throw bad
+  | _ => throw bad
 
 private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String)
     (timeoutSecs? : Option Nat := none) : IO (UInt32 × String × String × String) := do
@@ -468,6 +473,31 @@ private def parseListenPort (text : String) : Option Nat :=
 private def readIfPresent (path : String) : IO String :=
   try IO.FS.readFile path
   catch | .noFileOrDirectory .. => pure "" | e => throw e
+
+/-- Every client writes `<db>.quack.used` before a query; the watchdog reads its mtime. -/
+public def usedPath (dbPath : String) : String := dbPath ++ ".quack.used"
+
+/-- A server idle this long is stopped: each holds ~250 MB of buffer pool (measured on rel), one per worktree. -/
+def serverIdleSecs : Nat := 1800
+
+/-- Detached loop beside the server: stops it (`serve --stop`, which checkpoints) once `usedPath` is
+    `serverIdleSecs` old, kills it when the db file is gone (a removed worktree), exits when it is dead. -/
+private def spawnWatchdog (dbPath : String) (srvPid : UInt32) : IO Unit := do
+  -- the env override lets a test see the stop without waiting half an hour
+  let idle := ((← IO.getEnv "LEAN_REFACTOR_IDLE_SECS").bind String.toNat?).getD serverIdleSecs
+  let script :=
+    "setsid sh -c '\n\
+     while sleep \"$5\"; do\n\
+       [ -d \"/proc/$2\" ] || exit 0\n\
+       if [ ! -e \"$3\" ]; then kill \"$2\"; rm -f \"$3.quack\" \"$3.quack.used\"; exit 0; fi\n\
+       [ \"$(head -1 \"$3.quack\" | cut -d\" \" -f3)\" = \"$2\" ] || exit 0\n\
+       [ $(( $(date +%s) - $(stat -c %Y \"$3.quack.used\") )) -lt \"$4\" ] && continue\n\
+       exec \"$1\" serve --stop \"$3\"\n\
+     done\n\
+     ' _ \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" >>\"$3.quack.watch.log\" 2>&1 </dev/null &"
+  let out ← IO.Process.output { cmd := "sh", args := #["-c", script, "_", (← IO.appPath).toString, toString srvPid, dbPath, toString idle, toString (min idle 60)], env := noProxy }
+  unless out.exitCode == 0 do
+    throw <| IO.userError s!"spawning the idle watchdog of {dbPath} failed (exit {out.exitCode}): {out.stderr}"
 
 private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) := do
   if let some dir := (System.FilePath.mk dbPath).parent then
@@ -520,7 +550,9 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
       if let some port := port? then
         let info : ServerInfo := { port, token, pid := srvPid }
         if ← pingServer dbPath info then
-          writeSecretFile (quackPath dbPath) s!"{info.port} {info.token} {info.pid}\n"
+          writeSecretFile (quackPath dbPath) s!"{info.port} {info.token} {info.pid}\n{dbPath}\n"
+          IO.FS.writeFile (usedPath dbPath) ""
+          spawnWatchdog dbPath srvPid
           serverCache.modify (·.insert dbPath info)
           return .ok info
       unless ← isPidAlive srvPid do
@@ -608,6 +640,7 @@ public def stopServer (dbPath : String) : IO Unit := do
         killPid info.pid
     removeIfPresent (quackPath dbPath)
     removeIfPresent (dbPath ++ ".quack.err")
+    removeIfPresent (usedPath dbPath)
 
 private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
     (retryTransient : Bool) : IO (Except (String × Option DuckError) String) := do
@@ -617,6 +650,7 @@ private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
   -- `-no-agent` + `SET errors_as_json = true`: `-agent` double-executes Quack-attached DDL/DML in DuckDB v2.0.1.
   let clientSql := s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
   writeSecretFile tmp clientSql
+  IO.FS.writeFile (usedPath dbPath) ""
   try
     let args := #["-no-agent", "-json", "-f", tmp]
     let cmdStr := s!"{bin} {" ".intercalate args.toList}"
