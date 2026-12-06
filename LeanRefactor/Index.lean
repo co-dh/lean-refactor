@@ -317,6 +317,7 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
     txSql := txSql ++ recordHashesSql (stale.filter (!failedNames.contains ·.name)) ++ "commit;\n"
     -- One transaction per refresh: concurrent Quack readers see the previous index until commit.
     Db.exec dbPath txSql
+    Db.checkpoint dbPath
   finally
     for f in ← tmpRef.get do Db.removeIfPresent f
   unless failed.isEmpty do

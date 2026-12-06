@@ -284,7 +284,7 @@ private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String
     IO (UInt32 × String × String × String) := do
   let bin ← duckdbBin
   let tmp := s!"{dbPath}.{← IO.Process.getPID}.qq.sql.tmp"
-  let qsql := s!"SET threads = 1;\nSET async_threads = 1;\nLOAD httpfs;\nLOAD quack;\nFROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');\n"
+  let qsql := s!"LOAD httpfs;\nLOAD quack;\nFROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');\n"
   writeSecretFile tmp qsql
   try
     let args := #["-no-agent", "-json", "-f", tmp]
@@ -339,7 +339,7 @@ public def ensureServer (dbPath : String) : IO ServerInfo := do
     removeIfPresent uriFile
     removeIfPresent errLog
     writeSecretFile initSql
-      s!"SET threads = 4;\nSET async_threads = 4;\nLOAD httpfs;\nLOAD quack;\nCOPY (SELECT listen_uri FROM quack_serve('quack:localhost:0', token = '{escaped token}')) TO '{escaped uriFile}' (HEADER false);\n"
+      s!"LOAD httpfs;\nLOAD quack;\nCOPY (SELECT listen_uri FROM quack_serve('quack:localhost:0', token = '{escaped token}')) TO '{escaped uriFile}' (HEADER false);\n"
     let mkOut ← IO.Process.output { cmd := "mkfifo", args := #["-m", "600", fifo] }
     unless mkOut.exitCode == 0 do
       removeIfPresent initSql
@@ -419,7 +419,7 @@ private def runClient (dbPath : String) (info : ServerInfo) (extraArgs : Array S
   let bin ← duckdbBin
   let pid ← IO.Process.getPID
   let tmp := s!"{dbPath}.{pid}.sql.tmp"
-  let clientSql := s!"SET threads = 1;\nSET async_threads = 1;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
+  let clientSql := s!"LOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
   writeSecretFile tmp clientSql
   try
     let args := #["-no-agent"] ++ extraArgs ++ #["-f", tmp]
@@ -460,6 +460,13 @@ private def runQuack (dbPath : String) (extraArgs : Array String) (sql : String)
       runClient dbPath fresh extraArgs sql retryTransient
     else
       throw e
+
+/-- Run `CHECKPOINT` on the server owning `dbPath` so WAL pages flush into the database file. -/
+public def checkpoint (dbPath : String) : IO Unit := do
+  let info ← getServerInfo dbPath
+  let (rc, _, err, cmd) ← runQuackQueryRaw dbPath info "CHECKPOINT"
+  unless rc == 0 do
+    throw <| IO.userError s!"{cmd} (CHECKPOINT) failed (exit {rc}): {err}"
 
 /-- Run `sql` against the database via its Quack server.
     Throws `IO.userError` carrying DuckDB's stderr on non-zero exit. -/
