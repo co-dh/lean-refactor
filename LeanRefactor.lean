@@ -700,6 +700,10 @@ private def maxElaboratedFiles : Nat := 2
     bound is CHECKED, here, at the one operation that costs the memory, and a violation fails on the
     third file with the fix named in the message. -/
 private def claimElaboration (path : String) : IO Unit := do
+  -- One appended line per elaboration, across every forked child: the gate that the index path
+  -- elaborates nothing reads this file, since a child's own count dies with the child.
+  if let some log ← IO.getEnv "LEAN_REFACTOR_ELAB_LOG" then
+    (← IO.FS.Handle.mk log .append).putStrLn path
   let claimed ← elaboratedFiles.get
   if claimed.contains path then return
   if claimed.size ≥ maxElaboratedFiles then
