@@ -128,23 +128,21 @@ private def removedModules (scanned : Array Module) (stored : Std.HashMap String
   let scannedNames := scanned.foldl (fun (s : Std.HashSet String) m => s.insert m.name) ∅
   stored.fold (fun acc name _ => if scannedNames.contains name then acc else acc.push name) #[]
 
-/-- SQL deleting every partition row owned by `modules` (for use inside one refresh transaction). -/
-private def deletePartitionsSql (modules : Array String) : String := Id.run do
-  let mut sql := ""
-  for m in modules do
-    let m := Db.escaped m
-    sql := sql ++ s!"delete from decl_range where module = '{m}';\n" ++
-      s!"delete from decl_info where module = '{m}';\n" ++
-      s!"delete from use_site where use_module = '{m}';\n" ++
-      s!"delete from dep where module = '{m}';\n" ++
-      s!"delete from import_edge where src = '{m}';\n" ++
-      s!"delete from src_ref where module = '{m}';\n" ++
-      s!"delete from open_ns where module = '{m}';\n" ++
-      s!"delete from use_attr where module = '{m}';\n" ++
-      -- Before the `module` row it points at, or the id is gone and the nodes are orphans.
-      s!"delete from syntax_node where module in (select id from module where name = '{m}');\n" ++
-      s!"delete from module where name = '{m}';\n"
-  return sql
+/-- SQL deleting every partition row owned by `modules` in one scan per table (for one refresh tx). -/
+private def deletePartitionsSql (modules : Array String) : String :=
+  if modules.isEmpty then "" else
+  let list := String.intercalate ", " (modules.toList.map fun m => s!"'{Db.escaped m}'")
+  s!"delete from decl_range where module in ({list});\n" ++
+  s!"delete from decl_info where module in ({list});\n" ++
+  s!"delete from use_site where use_module in ({list});\n" ++
+  s!"delete from dep where module in ({list});\n" ++
+  s!"delete from import_edge where src in ({list});\n" ++
+  s!"delete from src_ref where module in ({list});\n" ++
+  s!"delete from open_ns where module in ({list});\n" ++
+  s!"delete from use_attr where module in ({list});\n" ++
+  -- Before the `module` rows they point at, or the ids are gone and the nodes are orphans.
+  s!"delete from syntax_node where module in (select id from module where name in ({list}));\n" ++
+  s!"delete from module where name in ({list});\n"
 
 /-- SQL moving one batch's staged syntax rows into `syntax_node`, interning module/kind ids. -/
 private def internStagedNodesSql : String :=
