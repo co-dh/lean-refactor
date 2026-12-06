@@ -40,5 +40,12 @@ absent "$base" 'The duplicate'
 check "$use" '@[app_unexpander Alg.RelSet.leRel] def unexpLeqN'
 check "$use" 'attribute [local simp] leRel'
 check "$use" 'example : leRel 1 1 := Nat.le_refl 1'
+# unfold requests (simp argument, `simp only` argument and an equation lemma, `unfold`) are deleted
+check "$use" 'theorem unfSimp (a : Nat) : a ≤ a := by simp'
+absent "$use" 'by simp ['
+check "$use" 'by simp only [Nat.le_refl]'
+check "$use" 'theorem unfUnfold (a : Nat) : leRel a a := by'
+absent "$use" 'unfold'
+absent "$use" 'eq_def'
 
 if [ "$fail" = 0 ]; then echo "test-collapse: PASS"; else echo "test-collapse: FAIL"; exit 1; fi
