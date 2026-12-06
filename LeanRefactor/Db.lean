@@ -567,6 +567,24 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
     removeIfPresent initSql
     removeIfPresent uriFile
 
+/-- A process holds a POSIX lock on `dbPath` (read from `/proc/locks`, which lists foreign pid namespaces too):
+    starting a second duckdb on it can only fail, and its failure overwrites `.quack.err`. -/
+private def dbLockHeld (dbPath : String) : IO Bool := do
+  let out ← IO.Process.output { cmd := "stat", args := #["-c", "%i", dbPath] }
+  if out.exitCode != 0 then return false
+  let ino := out.stdout.trimAscii.toString
+  let locks ← IO.FS.readFile "/proc/locks"
+  return (locks.splitOn "\n").any fun l =>
+    match l.splitOn " " |>.filter (· ≠ "") with
+    | _ :: "POSIX" :: _ :: "WRITE" :: _ :: dev :: _ => (dev.splitOn ":").getLast? == some ino
+    | _ => false
+
+private def lockedMsg (dbPath : String) (old? : Option ServerInfo) (detail : String) : String :=
+  let srv := match old? with
+    | some i => s!"the Quack server in {quackPath dbPath} (port {i.port}, pid {i.pid}) does not answer this process"
+    | none => s!"{quackPath dbPath} is missing"
+  s!"{dbPath} is locked by another process and {srv}; a process in another network namespace (the Claude Code Bash sandbox) cannot reach a server started outside it, so run this command outside the sandbox: alone, by its full path, with no `cd`, `;`, `&&`, pipe or redirect, so `sandbox.excludedCommands` matches it{detail}"
+
 /-- Ensure a detached DuckDB Quack server is running for `dbPath` and return its connection info.
     Spawns one server per database under `<db>.lock`, saving `port token pid` in `<db>.quack` (0600). -/
 public def ensureServer (dbPath : String) : IO ServerInfo := do
@@ -592,15 +610,14 @@ public def ensureServer (dbPath : String) : IO ServerInfo := do
     let old? ← readServerInfo? dbPath
     let bin ← duckdbBin
     let existed := (← System.FilePath.pathExists dbPath) || (← System.FilePath.pathExists (dbPath ++ ".wal"))
+    -- a held lock with a `.quack` that does not answer: a live server out of reach; starting one would fail and clobber `.quack.err`
+    if old?.isSome && (← dbLockHeld dbPath) then throw <| IO.userError (lockedMsg dbPath old? "")
     match ← startServerOnce dbPath with
     | .ok info => return info
     | .error errText =>
       let derr? := parseDuckError errText
       if derr?.any (classifyDuckError .locked) then
-        let srv := match old? with
-          | some i => s!"the Quack server in {quackPath dbPath} (port {i.port}, pid {i.pid}) does not answer this process"
-          | none => s!"{quackPath dbPath} is missing"
-        throw <| IO.userError s!"{dbPath} is locked by another process and {srv}; a process in another network namespace (the Claude Code Bash sandbox) cannot reach a server started outside it, so run this command outside the sandbox: alone, by its full path, with no `cd`, `;`, `&&`, pipe or redirect, so `sandbox.excludedCommands` matches it ({formatDuckStderr errText})"
+        throw <| IO.userError (lockedMsg dbPath old? s!" ({formatDuckStderr errText})")
       if existed && derr?.any (classifyDuckError .openDb) then
         removeDbFiles dbPath
         removeIfPresent (quackPath dbPath)
