@@ -408,6 +408,19 @@ public def ensureServer (dbPath : String) : IO ServerInfo := do
       removeIfPresent initSql
       removeIfPresent uriFile
 
+/-- Retry `CHECKPOINT` briefly with backoff; warn rather than throw so committed data and `stopServer` proceed. -/
+private def checkpointWithInfo (dbPath : String) (info : ServerInfo) : IO Unit := do
+  let delays : Array UInt32 := #[100, 200, 400]
+  let mut lastRc : UInt32 := 0
+  let mut lastErr := ""
+  let mut lastCmd := ""
+  for i in [0:delays.size + 1] do
+    let (rc, _, err, cmd) ← runQuackQueryRaw dbPath info "CHECKPOINT"
+    if rc == 0 then return
+    lastRc := rc; lastErr := err; lastCmd := cmd
+    if let some ms := delays[i]? then IO.sleep ms
+  IO.eprintln s!"warning: {lastCmd} (CHECKPOINT) failed (exit {lastRc}): {lastErr.trimAscii}; data is committed and a later checkpoint will flush it"
+
 /-- Stop the Quack server for `dbPath` (if running) and remove `<db>.quack`. -/
 public def stopServer (dbPath : String) : IO Unit := do
   withLockPath (dbPath ++ ".lock") do
@@ -415,12 +428,10 @@ public def stopServer (dbPath : String) : IO Unit := do
     if let some info ← readServerInfo? dbPath then
       if ← isPidAlive info.pid then
         if ← pingServer dbPath info then
-          let (rc1, _, err1, cmd1) ← runQuackQueryRaw dbPath info "CHECKPOINT"
-          unless rc1 == 0 do
-            throw <| IO.userError s!"{cmd1} (CHECKPOINT) failed (exit {rc1}): {err1}"
+          checkpointWithInfo dbPath info
           let (rc2, _, err2, cmd2) ← runQuackQueryRaw dbPath info s!"CALL quack_stop('quack:localhost:{info.port}')"
           unless rc2 == 0 do
-            throw <| IO.userError s!"{cmd2} (quack_stop) failed (exit {rc2}): {err2}"
+            IO.eprintln s!"warning: {cmd2} (quack_stop) failed (exit {rc2}): {err2.trimAscii}"
         killPid info.pid
     removeIfPresent (quackPath dbPath)
     removeIfPresent (dbPath ++ ".quack.err")
@@ -481,9 +492,7 @@ private def runQuack (dbPath : String) (extraArgs : Array String) (sql : String)
 /-- Run `CHECKPOINT` on the server owning `dbPath` so WAL pages flush into the database file. -/
 public def checkpoint (dbPath : String) : IO Unit := do
   let info ← getServerInfo dbPath
-  let (rc, _, err, cmd) ← runQuackQueryRaw dbPath info "CHECKPOINT"
-  unless rc == 0 do
-    throw <| IO.userError s!"{cmd} (CHECKPOINT) failed (exit {rc}): {err}"
+  checkpointWithInfo dbPath info
 
 /-- Run `sql` against the database via its Quack server.
     Throws `IO.userError` carrying DuckDB's stderr on non-zero exit. -/
