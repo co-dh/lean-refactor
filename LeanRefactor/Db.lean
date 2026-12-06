@@ -70,7 +70,8 @@ public def withIndexLock (r : Repo) (act : IO α) : IO α := do
   let _ ← IO.FS.Handle.mk lockPath .append
   let h ← IO.FS.Handle.mk lockPath .readWrite
   unless ← h.tryLock do
-    let holder := (← try IO.FS.readFile lockPath catch _ => pure "").trimAscii.toString
+    let holder ← try pure (← IO.FS.readFile lockPath).trimAscii.toString
+      catch e => pure s!"(holder unreadable: {e})"
     let who := if holder.isEmpty then "another index process" else holder
     throw <| IO.userError s!"cannot refresh index {r.db}: {who} already holds {lockPath}"
   try
