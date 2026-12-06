@@ -1,7 +1,8 @@
 #!/bin/sh
 # idx-sql — run SQL against the index's DuckDB Quack server (printing -json by default, or -noheader -list with --list).
 set -eu
-root=$(dirname "$(dirname "$(readlink -f "$0")")")
+# the lean-refactor next to this script: scripts/ in a dev checkout, bin/ of an installed copy
+here=$(dirname "$(readlink -f "$0")")
 duckdb="${LEAN_REFACTOR_DUCKDB:-duckdb}"
 db=.lake/build/refactor-index.duckdb
 custom_db=0
@@ -28,10 +29,9 @@ trap 'rm -f "$tmp" "$err"' EXIT
 
 ensure_srv() {
   if [ -f lakefile.lean ] || [ -f lakefile.toml ]; then
-    "$root/scripts/lean-refactor" serve "$db" >/dev/null
+    "$here/lean-refactor" serve "$db" >/dev/null
   else
-    [ -x "$root/.lake/build/bin/lean-refactor" ] || (cd "$root" && ./scripts/cap lake build -q) >/dev/null
-    "$root/.lake/build/bin/lean-refactor" serve "$db" >/dev/null
+    "$("$here/lean-refactor" --binary)" serve "$db" >/dev/null
   fi
 }
 
@@ -58,7 +58,7 @@ is_repo_db() {
 }
 
 if [ "$refresh" -eq 1 ] && is_repo_db; then
-  db=$("$root/scripts/lean-refactor" freshen)
+  db=$("$here/lean-refactor" freshen)
 fi
 
 # a `.quack` copied with `.lake` (a worktree seed) names the original db: start this db's own server

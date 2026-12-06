@@ -1,0 +1,50 @@
+#!/bin/sh
+# install — build the tool at the CURRENT commit of this checkout and install a self-contained copy:
+#
+#   ~/.local/lib/lean-refactor/<sha>/{bin/lean-refactor, bin/idx-sql, libexec/lean-refactor, VERSION}
+#   ~/.local/lib/lean-refactor/current -> <sha>
+#   ~/.local/bin/{lean-refactor,idx-sql} -> ~/.local/lib/lean-refactor/current/bin/…
+#
+# WHY: consumers (rel, cc-guard, every agent) ran `scripts/lean-refactor` of the dev checkout, which builds and runs
+# whatever branch that checkout sits on, so a fix merged to master never reached them. The installed copy is always a
+# clean master commit; scripts/lean-refactor stays for developing the tool itself.
+#
+# SELF-CONTAINED: `ldd` of the binary lists libc/libm/libpthread/libdl/librt only (Lean is linked in), it reads no
+# oleans of its own (the TARGET's `.ilean`/oleans come from `lake env`), and its re-exec children (`forkPerFile`,
+# `serve`) run `IO.appPath`, which is the real file under <sha>/libexec. So the binary alone is enough.
+#
+# ATOMIC: the new <sha> dir is written under a hidden name, renamed into place, then each symlink is replaced by
+# `mv -T` of a fresh one; a run in progress keeps the binary it exec'd (its dir is never touched). Old <sha> dirs stay;
+# delete one by hand when no run uses it.
+#
+# Env: LEAN_REFACTOR_LIB (default ~/.local/lib/lean-refactor), LEAN_REFACTOR_LINKS (default ~/.local/bin).
+set -eu
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+lib=${LEAN_REFACTOR_LIB:-$HOME/.local/lib/lean-refactor}
+links=${LEAN_REFACTOR_LINKS:-$HOME/.local/bin}
+cd "$root"
+branch=$(git symbolic-ref --short -q HEAD || echo "(detached HEAD)")
+[ "$branch" = master ] || { echo "install: $root is on '$branch', not master; check out master (the installed tool is always master)" >&2; exit 1; }
+dirty=$(git status --porcelain)
+[ -z "$dirty" ] || { echo "install: $root has uncommitted changes; commit or stash them first:" >&2; echo "$dirty" >&2; exit 1; }
+sha=$(git rev-parse HEAD)
+./scripts/cap lake build -q || { echo "install: lake build failed in $root at $sha" >&2; exit 1; }
+[ "$(git rev-parse HEAD)" = "$sha" ] && [ -z "$(git status --porcelain)" ] || { echo "install: $root changed during the build" >&2; exit 1; }
+
+mkdir -p "$lib" "$links"
+dest=$lib/$sha
+if [ ! -d "$dest" ]; then
+  new=$lib/.new-$sha.$$
+  rm -rf "$new"
+  mkdir -p "$new/bin" "$new/libexec"
+  cp .lake/build/bin/lean-refactor "$new/libexec/lean-refactor"
+  cp scripts/lean-refactor scripts/idx-sql "$new/bin/"
+  echo "$sha" > "$new/VERSION"
+  mv -T "$new" "$dest"
+fi
+# link <path> <target>: replace <path> by a symlink to <target> in one rename
+link() { ln -s "$2" "$1.new.$$" && mv -T "$1.new.$$" "$1"; }
+link "$lib/current" "$sha"
+link "$links/lean-refactor" "$lib/current/bin/lean-refactor"
+link "$links/idx-sql" "$lib/current/bin/idx-sql"
+echo "install: lean-refactor $sha installed in $lib/$sha; $links/lean-refactor and $links/idx-sql point at it"

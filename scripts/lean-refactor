@@ -23,7 +23,20 @@
 # (`require parent from ".."`) has a `.lake` of its own, so the tool starts there to read its
 # `.ilean`s and build its default targets; its index rows still go to the ONE database at the
 # repository root, which the tool finds and locks itself (`Db.locate`, `Db.withIndexLock`).
+#
+# Two homes, one script: in a dev checkout (`scripts/`) it builds on every call and runs `.lake/build/bin`; installed by
+# scripts/install (`<sha>/bin`, binary in `<sha>/libexec`, no lake project to build) it runs that copy as is.
+# `--version` prints the commit it runs, `--binary` the path of the binary (idx-sql runs it outside any lake package).
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
+if [ -x "$root/libexec/lean-refactor" ]; then
+  exe=$root/libexec/lean-refactor; cap=${CAP:-$HOME/.local/bin/cap}; version=$(cat "$root/VERSION"); build=false
+else
+  exe=$root/.lake/build/bin/lean-refactor; cap=$root/scripts/cap; version="$(git -C "$root" rev-parse HEAD)-dev"; build=true
+fi
+case "${1:-}" in
+  --version) echo "$version"; exit 0 ;;
+  --binary) if $build; then (cd "$root" && "$cap" lake build -q >&2) || exit 1; fi; echo "$exe"; exit 0 ;;
+esac
 if [ "$1" = -C ]; then
   [ $# -ge 2 ] || { echo "lean-refactor: -C needs a directory" >&2; exit 2; }
   cd "$2" || { echo "lean-refactor: -C $2: cannot enter that directory" >&2; exit 1; }
@@ -33,5 +46,5 @@ fi
   echo "lean-refactor: $(pwd) has no lakefile.lean or lakefile.toml; run from a lake package root or pass -C <dir>" >&2
   exit 1
 }
-(cd "$root" && ./scripts/cap lake build -q) || exit 1
-exec "$root/scripts/cap" lake env "$root/.lake/build/bin/lean-refactor" "$@"
+if $build; then (cd "$root" && "$cap" lake build -q) || exit 1; fi
+exec "$cap" lake env "$exe" "$@"
