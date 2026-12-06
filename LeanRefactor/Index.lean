@@ -354,6 +354,8 @@ private def dirOf (repo : Db.Repo) : Option System.FilePath → System.FilePath
     `.trace` has no `inputs`.  Any other outcome (an edited module, an unknown target) is `false`. -/
 private def lakeUpToDate (dir : System.FilePath) (modules : Array String) : IO Bool := do
   let out ← IO.Process.output { cmd := "lake", args := #["build", "--no-build"] ++ modules, cwd := some dir }
+  -- lake's own reason (an edited module, an unknown target, a toolchain mismatch) goes out beside the report
+  unless out.exitCode == 0 do IO.eprint out.stderr; IO.eprint out.stdout
   return out.exitCode == 0
 
 /-- Bring the repository's one database up to date with the build of EVERY package, whichever one
