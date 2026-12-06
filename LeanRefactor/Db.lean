@@ -38,9 +38,40 @@ private partial def outermostPackage (dir best : System.FilePath) : IO System.Fi
   | some up => if up == dir then return best else outermostPackage up best
   | none => return best
 
+private def foldComponents (base : System.FilePath) (tail : List String) : System.FilePath :=
+  let rec go (revAcc : List String) : List String → List String
+    | [] => revAcc.reverse
+    | "." :: rest => go revAcc rest
+    | ".." :: rest => go (revAcc.drop 1) rest
+    | c :: rest => go (c :: revAcc) rest
+  let baseComps := base.components
+  let isRoot := baseComps.head? == some "/"
+  let initRev := (if isRoot then baseComps.drop 1 else baseComps).reverse
+  let finalComps := go initRev tail
+  if isRoot then System.mkFilePath ("/" :: finalComps) else System.mkFilePath finalComps
+
+private partial def resolveCanonical (abs : System.FilePath) (tail : List String) : IO System.FilePath := do
+  try
+    let real ← IO.FS.realPath abs
+    return foldComponents real tail
+  catch
+    | .noFileOrDirectory .. =>
+      match abs.parent, abs.fileName with
+      | some up, some name =>
+        if up == abs then return foldComponents abs tail
+        else resolveCanonical up (name :: tail)
+      | _, _ => return foldComponents abs tail
+    | e => throw e
+
+/-- Canonicalise `path` into an absolute path with symlinks in existing prefixes and `.`/`..` resolved. -/
+public def canonicalDbPath (dbPath : String) : IO String := do
+  let p := System.FilePath.mk dbPath
+  let abs ← if p.isAbsolute then pure p else pure ((← IO.currentDir) / p)
+  return (← resolveCanonical abs []).toString
+
 /-- The `Repo` of the current directory, a lake package root. -/
 public def locate : IO Repo := do
-  let cwd ← IO.currentDir
+  let cwd ← IO.FS.realPath (← IO.currentDir)
   let root ← outermostPackage cwd cwd
   let rel := cwd.components.drop root.components.length
   return { root, pkg := if rel.isEmpty then none else some (System.mkFilePath rel) }
@@ -93,8 +124,8 @@ private def withLockPath (lockPath : String) (act : IO α) : IO α := do
     h.unlock
 
 /-- Run `act` holding `<db>.lock` exclusively (re-entrant in-process), recording the holder PID. -/
-public def withIndexLock (r : Repo) (act : IO α) : IO α :=
-  withLockPath (r.db ++ ".lock") act
+public def withIndexLock (r : Repo) (act : IO α) : IO α := do
+  withLockPath ((← canonicalDbPath r.db) ++ ".lock") act
 
 /-- 0x1D between the two record groups a `syntax-rows` child prints — its syntax nodes, then its
     declaration statements.  One stream and one fork: a second run would re-elaborate the file. -/
@@ -294,11 +325,39 @@ private def isPidAlive (pid : UInt32) : IO Bool := do
   let state := tail.trimAsciiStart
   return !state.isEmpty && !state.startsWith "Z" && !state.startsWith "X"
 
-private def pidMatchesDb (pid : UInt32) (dbPath : String) : IO Bool := do
+private def splitNulArgs (bytes : ByteArray) : List String :=
+  let rec go (i start : Nat) (acc : List String) : List String :=
+    if h : i < bytes.size then
+      if bytes[i] == 0 then
+        let acc := match String.fromUTF8? (bytes.extract start i) with
+          | some s => if s.isEmpty then acc else s :: acc
+          | none => acc
+        go (i + 1) (i + 1) acc
+      else
+        go (i + 1) start acc
+    else
+      let acc := if start < bytes.size then
+        match String.fromUTF8? (bytes.extract start bytes.size) with
+        | some s => if s.isEmpty then acc else s :: acc
+        | none => acc
+      else acc
+      acc.reverse
+  go 0 0 []
+
+private def pidMatchesDb (pid : UInt32) (canonDb : String) : IO Bool := do
   let bytes ← try IO.FS.readBinFile s!"/proc/{pid}/cmdline"
     catch | .noFileOrDirectory .. => return false | e => throw e
-  let text := String.fromUTF8! (ByteArray.mk (bytes.data.map fun b => if b == 0 then 32 else b))
-  return hasSubstr text dbPath
+  let procCwd? ← try some <$> IO.FS.realPath s!"/proc/{pid}/cwd"
+    catch | .noFileOrDirectory .. | .permissionDenied .. => pure none | e => throw e
+  for arg in splitNulArgs bytes do
+    if arg.startsWith "-" then continue
+    if arg == canonDb then return true
+    let p := System.FilePath.mk arg
+    let abs? := if p.isAbsolute then some p else procCwd?.map (· / p)
+    if let some abs := abs? then
+      if (← resolveCanonical abs []).toString == canonDb then
+        return true
+  return false
 
 private def sendSignal (sig : String) (pid : UInt32) : IO Unit := do
   let out ← IO.Process.output { cmd := "kill", args := #[sig, toString pid] }
@@ -333,25 +392,28 @@ private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
     | _, _ => throw <| IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
   | _ => throw <| IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
 
-private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String) :
-    IO (UInt32 × String × String × String) := do
+private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String)
+    (timeoutSecs? : Option Nat := none) : IO (UInt32 × String × String × String) := do
   let bin ← duckdbBin
   let tmp := s!"{dbPath}.{← IO.Process.getPID}.qq.sql.tmp"
   let qsql := s!"LOAD httpfs;\nLOAD quack;\nFROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');\n"
   writeSecretFile tmp qsql
   try
-    let args := #["-no-agent", "-json", "-f", tmp]
-    let out ← IO.Process.output { cmd := bin, args }
-    return (out.exitCode, out.stdout, out.stderr, s!"{bin} {" ".intercalate args.toList}")
+    let duckArgs := #["-no-agent", "-json", "-f", tmp]
+    let (cmd, args) := match timeoutSecs? with
+      | some secs => ("timeout", #[toString secs, bin] ++ duckArgs)
+      | none => (bin, duckArgs)
+    let out ← IO.Process.output { cmd, args }
+    return (out.exitCode, out.stdout, out.stderr, s!"{cmd} {" ".intercalate args.toList}")
   finally
     removeIfPresent tmp
 
-private def pingServer (dbPath : String) (info : ServerInfo) : IO Bool := do
-  let (rc, _, err, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok"
+private def pingServer (dbPath : String) (info : ServerInfo) (timeoutSecs : Nat := 2) : IO Bool := do
+  let (rc, _, err, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok" (some timeoutSecs)
   if rc == 0 then return true
   if isTransientQuackErr err then
     IO.sleep 50
-    let (rc2, _, _, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok"
+    let (rc2, _, _, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok" (some timeoutSecs)
     return rc2 == 0
   return false
 
@@ -433,17 +495,23 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
 /-- Ensure a detached DuckDB Quack server is running for `dbPath` and return its connection info.
     Spawns one server per database under `<db>.lock`, saving `port token pid` in `<db>.quack` (0600). -/
 public def ensureServer (dbPath : String) : IO ServerInfo := do
+  let dbPath ← canonicalDbPath dbPath
   if let some info ← readServerInfo? dbPath then
-    if ← pingServer dbPath info then
+    if ← pingServer dbPath info 2 then
       serverCache.modify (·.insert dbPath info)
       return info
   withLockPath (dbPath ++ ".lock") do
     if let some info ← readServerInfo? dbPath then
-      if ← pingServer dbPath info then
+      if ← pingServer dbPath info 2 then
         serverCache.modify (·.insert dbPath info)
         return info
-      if (← isPidAlive info.pid) && (← pidMatchesDb info.pid dbPath) then
-        killPid info.pid
+      if ← isPidAlive info.pid then
+        IO.sleep 250
+        if ← pingServer dbPath info 10 then
+          serverCache.modify (·.insert dbPath info)
+          return info
+        if (← isPidAlive info.pid) && (← pidMatchesDb info.pid dbPath) then
+          killPid info.pid
       removeIfPresent (quackPath dbPath)
     let bin ← duckdbBin
     let existed := (← System.FilePath.pathExists dbPath) || (← System.FilePath.pathExists (dbPath ++ ".wal"))
@@ -476,6 +544,7 @@ private def checkpointWithInfo (dbPath : String) (info : ServerInfo) : IO Unit :
 
 /-- Stop the Quack server for `dbPath` (if running) and remove `<db>.quack`. -/
 public def stopServer (dbPath : String) : IO Unit := do
+  let dbPath ← canonicalDbPath dbPath
   withLockPath (dbPath ++ ".lock") do
     serverCache.modify (·.erase dbPath)
     if let some info ← readServerInfo? dbPath then
@@ -538,16 +607,19 @@ private def runQuack (dbPath : String) (extraArgs : Array String) (sql : String)
 
 /-- Run `CHECKPOINT` on the server owning `dbPath` so WAL pages flush into the database file. -/
 public def checkpoint (dbPath : String) : IO Unit := do
+  let dbPath ← canonicalDbPath dbPath
   let info ← getServerInfo dbPath
   checkpointWithInfo dbPath info
 
 /-- Run `sql` against the database via its Quack server.
     Throws `IO.userError` carrying DuckDB's stderr on non-zero exit. -/
 public def exec (dbPath : String) (sql : String) : IO Unit := do
+  let dbPath ← canonicalDbPath dbPath
   _ ← runQuack dbPath #[] sql false
 
 /-- Run `sql` via the Quack server and return the rows DuckDB prints in `-json` mode (`Json.arr #[]` on empty). -/
 public def query (dbPath : String) (sql : String) : IO Json := do
+  let dbPath ← canonicalDbPath dbPath
   let stdout ← runQuack dbPath #["-json"] sql true
   if stdout.trimAscii.isEmpty then
     return Json.arr #[]
@@ -641,6 +713,7 @@ select o.module, o.dst, 'open', o.ns from open_ns o where o.module <> o.dst;
 /-- True when `dbPath` exists, has a `meta` table, and records `schemaVersion`.
     Returns `false` only when the file or `meta` table is missing; DuckDB errors propagate. -/
 public def schemaCurrent (dbPath : String) : IO Bool := do
+  let dbPath ← canonicalDbPath dbPath
   if !(← System.FilePath.pathExists dbPath) && (← readServerInfo? dbPath).isNone then
     return false
   try
@@ -663,6 +736,7 @@ public def schemaCurrent (dbPath : String) : IO Bool := do
     Returns `true` when the schema was (re)created, `false` when the existing database was already current.
     Recreating means: stop any server, delete the database file, and start over. -/
 public def ensureSchema (dbPath : String) : IO Bool := do
+  let dbPath ← canonicalDbPath dbPath
   if ← schemaCurrent dbPath then
     -- Transactional so concurrent readers never observe views mid-drop/recreate.
     exec dbPath ("begin;\n" ++ viewSql ++ "\ncommit;")
@@ -691,6 +765,7 @@ public def copySql (table csvPath : String) : String :=
     Empty strings stay `''`, so non-text columns must emit `nullCell` (never `""`) for SQL NULL. -/
 public def importRows (dbPath : String) (table : String) (records : Array String) : IO Unit := do
   unless records.isEmpty do
+    let dbPath ← canonicalDbPath dbPath
     let rowsTmp := s!"{dbPath}.{← IO.Process.getPID}.{table}.rows.tmp"
     writeCsvTmp rowsTmp records
     try

@@ -5613,8 +5613,9 @@ def main (args : List String) : IO UInt32 := do
     Db.stopServer (← Db.locate).db
     return 0
   if let ["serve", dbPath] := args then
-    let info ← Db.ensureServer dbPath
-    IO.println s!"serving {dbPath} on quack:localhost:{info.port} (pid {info.pid})"
+    let canon ← Db.canonicalDbPath dbPath
+    let info ← Db.ensureServer canon
+    IO.println s!"serving {canon} on quack:localhost:{info.port} (pid {info.pid})"
     return 0
   if let ["serve", "--stop", dbPath] := args then
     Db.stopServer dbPath
