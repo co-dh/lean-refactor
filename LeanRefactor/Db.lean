@@ -63,14 +63,24 @@ public def Repo.fromHere (r : Repo) (path : String) : String :=
 /-- `Repo.here` of the current directory, for the queries that hand sources to path-facing callers. -/
 public def localizer : IO (String → String) := return (← locate).here
 
-/-- Run `act` holding the exclusive lock beside the repository's database: `index` and every command
-    that refreshes the index write one file, so two writers take turns.  An open handle holds it, so
-    it is released when `act` returns or the process dies. -/
+/-- Run `act` holding `<db>.lock` exclusively; fails immediately naming the holder if locked. -/
 public def withIndexLock (r : Repo) (act : IO α) : IO α := do
   IO.FS.createDirAll (r.root / ".lake/build")
-  let h ← IO.FS.Handle.mk (r.root / ".lake/build/refactor-index.lock") .append
-  h.lock
-  try act finally h.unlock
+  let lockPath : System.FilePath := r.db ++ ".lock"
+  let _ ← IO.FS.Handle.mk lockPath .append
+  let h ← IO.FS.Handle.mk lockPath .readWrite
+  unless ← h.tryLock do
+    let holder := (← try IO.FS.readFile lockPath catch _ => pure "").trimAscii.toString
+    let who := if holder.isEmpty then "another index process" else holder
+    throw <| IO.userError s!"cannot refresh index {r.db}: {who} already holds {lockPath}"
+  try
+    h.rewind
+    h.truncate
+    h.putStr s!"pid {← IO.Process.getPID}\n"
+    h.flush
+    act
+  finally
+    h.unlock
 
 /-- 0x1D between the two record groups a `syntax-rows` child prints — its syntax nodes, then its
     declaration statements.  One stream and one fork: a second run would re-elaborate the file. -/
