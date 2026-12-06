@@ -483,30 +483,25 @@ private partial def readUntil (h : IO.FS.Handle) (line : String) (acc : String :
   readUntil h line (acc ++ l)
 
 /-- Send `sql` (and, on a fresh client, its init) and read until the marker row `ask` appended; a dead or
-    timed-out client yields exit code, `err` text, never an empty answer. -/
+    timed-out client yields exit code, `err` text, never an empty answer.  The query is written by its own
+    thread, because the client answers while it still reads: one thread doing both deadlocks once a pipe fills. -/
 private def ask (c : Client) (init sql : String) (timeoutSecs? : Option Nat) : IO (UInt32 × String × String) := do
   let mark := s!"lr_end_{← IO.Process.getPID}_{← c.seq.modifyGet fun n => (n, n + 1)}"
   let line := s!"[\{\"lr_end\":\"{mark}\"}]"
-  let sent ← try
-      c.child.stdin.putStr s!"{init}{sql}\n;\nSELECT '{mark}' AS lr_end;\n"
-      c.child.stdin.flush
-      pure none
-    catch e => pure (some e)
+  let sent ← IO.asTask (prio := .dedicated) do
+    c.child.stdin.putStr s!"{init}{sql}\n;\nSELECT '{mark}' AS lr_end;\n"
+    c.child.stdin.flush
+  let reader ← IO.asTask (prio := .dedicated) (readUntil c.child.stdout line)
   let mut note := ""
-  let mut ans : Option String := none
-  if let some e := sent then
-    c.child.kill
-    note := s!"\nwriting the query to the client failed: {e}"
-  else if let some secs := timeoutSecs? then
-    let t ← IO.asTask (prio := .dedicated) (readUntil c.child.stdout line)
+  if let some secs := timeoutSecs? then
     let deadline := (← IO.monoMsNow) + secs * 1000
-    while !(← IO.hasFinished t) && (← IO.monoMsNow) < deadline do IO.sleep 5
-    unless ← IO.hasFinished t do
+    while !(← IO.hasFinished reader) && (← IO.monoMsNow) < deadline do IO.sleep 5
+    unless ← IO.hasFinished reader do
       c.child.kill
       note := s!"\ntimed out after {secs} s"
-    ans ← IO.ofExcept t.get
-  else ans ← readUntil c.child.stdout line
+  let ans ← IO.ofExcept reader.get
   if let some out := ans then return (0, out, "")
+  if let .error e := sent.get then note := note ++ s!"\nwriting the query to the client failed: {e}"
   let rc ← c.child.wait
   let err ← c.child.stderr.readToEnd
   return (if rc == 0 then 1 else rc, "", err ++ note)
