@@ -259,26 +259,38 @@ private def pidMatchesDb (pid : UInt32) (dbPath : String) : IO Bool := do
   let text := String.fromUTF8! (ByteArray.mk (bytes.data.map fun b => if b == 0 then 32 else b))
   return hasSubstr text dbPath
 
+private def sendSignal (sig : String) (pid : UInt32) : IO Unit := do
+  let out ← IO.Process.output { cmd := "kill", args := #[sig, toString pid] }
+  if out.exitCode != 0 then
+    -- ESRCH means the process already exited; any other failure (e.g. EPERM) propagates.
+    if hasSubstr out.stderr "No such process" || !(← isPidAlive pid) then
+      return
+    throw <| IO.userError s!"kill {sig} {pid} failed (exit {out.exitCode}): {out.stderr}"
+
 private def killPid (pid : UInt32) : IO Unit := do
-  _ ← IO.Process.output { cmd := "kill", args := #["-TERM", toString pid] }
+  sendSignal "-TERM" pid
   for _ in [0:30] do
     unless ← isPidAlive pid do return
     IO.sleep 100
-  _ ← IO.Process.output { cmd := "kill", args := #["-KILL", toString pid] }
+  sendSignal "-KILL" pid
   for _ in [0:10] do
     unless ← isPidAlive pid do return
     IO.sleep 100
+  if ← isPidAlive pid then
+    throw <| IO.userError s!"server pid {pid} still alive after SIGKILL"
 
 private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
-  let raw ← try IO.FS.readFile (quackPath dbPath)
+  let path := quackPath dbPath
+  let raw ← try IO.FS.readFile path
     catch | .noFileOrDirectory .. => return none | e => throw e
-  let parts := (raw.trimAscii.toString.splitOn " ").filter (!·.isEmpty)
+  let trimmed := raw.trimAscii.toString
+  let parts := (trimmed.splitOn " ").filter (!·.isEmpty)
   match parts with
   | [pStr, tok, pidStr] =>
     match pStr.toNat?, pidStr.toNat? with
     | some port, some pid => return some { port, token := tok, pid := UInt32.ofNat pid }
-    | _, _ => return none
-  | _ => return none
+    | _, _ => throw <| IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
+  | _ => throw <| IO.userError s!"malformed Quack server file {path}: {repr trimmed}"
 
 private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String) :
     IO (UInt32 × String × String × String) := do
