@@ -1,1 +1,0 @@
-TOOL-HIDING handoff: edits in LeanRefactor.lean, LeanRefactor/{SiteIndex,SyntaxQuery,Query}.lean; scripts/test-hiding.sh + fixtures/hiding; test-rename-sites case 4 updated. Pending: full sweep (/data/tmp/job/hid-all.sum), lr-idx-md preview diff vs master.
