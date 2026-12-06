@@ -727,6 +727,8 @@ private def elaborateFile (path : String) : IO (String × FileMap × Array Synta
     its cause on stderr, naming the file: a bare "does not elaborate" hides which message decided. -/
 private def fileElaboratesCleanly (path source : String) : IO Bool := do
   claimElaboration path
+  -- not left to an earlier `scanFile`: a rename staged from the index rows elaborates nothing before this
+  initSearchPath (← findSysroot) (← targetSearchPath)
   let ctx := Parser.mkInputContext source path
   let (header, _, messages) ← Parser.parseHeader ctx
   let report (what : String) (log : MessageLog) : IO Bool := do
@@ -1402,6 +1404,9 @@ private def scanFileFor (path moduleName : String) (renames : Array (Name × Nam
     IO (Except UInt32 ScannedFile) := do
   if (← IO.getEnv "LEAN_REFACTOR_FORCE_ELAB").isSome then return ← scanFile path moduleName
   let source ← IO.FS.readFile path
+  unless ← System.FilePath.pathExists (ileanPath moduleName) do
+    IO.eprintln s!"{path}: no {ileanPath moduleName}: {moduleName} did not build, so the index has no rows for it; fix its errors, build it, run `lean-refactor index`"
+    return .error 1
   let ilean := (← Ilean.load (ileanPath moduleName)).references
   match ← SiteIndex.load (← Db.locate).db path moduleName source ilean renames with
   | .error e => IO.eprintln e; return .error 1

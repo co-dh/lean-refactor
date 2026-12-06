@@ -66,13 +66,13 @@ check "$out4" 'Fix/Export.lean:4: `keep` is listed relative to `N` by an `open â
 check "$out4" 'Fix/Export.lean:7: `keep` is listed relative to `N` by an `open â€¦ renaming` or `export`'
 check "rc=$rc4" "rc=1"
 
-# (5) a file that does not elaborate fails the staging: its error is printed with its position and
+# (5) a file that does not elaborate fails the staging: the missing .ilean is named (the index has no rows for it; elaborating it is no fallback) and
 #     repeated at the end beside the file name, not only "staging failed".
 printf 'import Missing.Mod\nopen N hiding dup\n' > Fix/Bad.lean
 rc5=0; out5=$("$root/scripts/lean-refactor" collapse N.dup N.keep 2>&1) || rc5=$?
 echo "$out5"
-check "$out5" 'Fix/Bad.lean:1:0: error: unknown module prefix'
-check "$out5" '  Fix/Bad.lean: Fix/Bad.lean:1:0: error: unknown module prefix'
+check "$out5" 'Fix/Bad.lean: no .lake/build/lib/lean/Fix/Bad.ilean: Fix.Bad did not build'
+check "$out5" '  Fix/Bad.lean: Fix/Bad.lean: no .lake/build/lib/lean/Fix/Bad.ilean'
 check "rc=$rc5" "rc=1"
 
 if [ "$fail" = 0 ]; then echo "test-rename-sites: PASS"; else echo "test-rename-sites: FAIL"; exit 1; fi
