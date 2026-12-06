@@ -46,11 +46,37 @@ private def col (j : Json) (c : String) : Option String := (j.getObjValAs? Strin
 private def sqlList (xs : Array String) : String :=
   ", ".intercalate (xs.toList.map fun x => s!"'{Db.escaped x}'")
 
+/-- Several selects in ONE client run.  Every `Db.query` starts a `duckdb` client process whose startup
+    costs more than the rows of a file (`select 1` 0.26 CPU-s, a module's 4 MB of site rows 0.03), so a
+    module's independent reads go out together.  A part is `(tag, select, order-by)`; its rows come
+    back as JSON objects under its tag, in that order. -/
+private def queryParts (dbPath prelude : String) (parts : Array (String × String × String)) :
+    IO (Std.HashMap String (Array Json)) := do
+  if parts.isEmpty then return {}
+  let body := " union all ".intercalate (parts.toList.map fun (t, sel, ord) =>
+    s!"select '{t}' t, row_number() over (order by {ord}) o, to_json(x) j from ({sel}) x")
+  let .arr rows ← Db.query dbPath s!"{prelude} select t, j from ({body}) order by t, o" | return {}
+  let bad {β : Type} (what : String) (row : Json) (e : String) : IO β := throw <| IO.userError s!"{dbPath}: rows of one query: {what} of {row.compress}: {e}"
+  rows.foldlM (init := {}) fun m row => do
+    let t ← match row.getObjValAs? String "t" with | .ok t => pure t | .error e => bad "tag" row e
+    let j ← match row.getObjVal? "j" with
+      | .ok (.str s) => match Json.parse s with | .ok j => pure j | .error e => bad "json" row e
+      | .ok j => pure j
+      | .error e => bad "json" row e
+    pure (m.alter t fun a => some ((a.getD #[]).push j))
+
+/-- The rows tagged `tag`, each decoded by `f`; a row it rejects is an error naming it. -/
+private def decoded {α : Type} (path tag : String) (rows : Std.HashMap String (Array Json)) (f : Json → Option α) :
+    IO (Array α) :=
+  (rows[tag]?.getD #[]).mapM fun j => match f j with
+    | some a => pure a
+    | none => throw <| IO.userError s!"{path}: a `{tag}` row does not decode: {j.compress}"
+
 /-- A rebuilt syntax tree: every leaf carries the positions of the original, so `getRange?`, `getPos?`
     and `getTailPos?` of any node read as they did.  An identifier's name is decoded from its source
     text by Lean's own name-literal reader, an atom's text is its source slice. -/
-private partial def rebuild (source : String) (nodes : Array SyntaxRows.Node) (kids : Array (Array Nat))
-    (i : Nat) : Except String Syntax := do
+private partial def rebuild (source : String) (nodes : Std.HashMap Nat SyntaxRows.Node)
+    (kids : Std.HashMap Nat (Array Nat)) (i : Nat) : Except String Syntax := do
   let some n := nodes[i]? | throw s!"syntax_node: no node {i}"
   let info : SourceInfo :=
     if n.b0 == 0 && n.b1 == 0 then .none
@@ -100,41 +126,44 @@ private partial def slotIdents (stx : Syntax) : Array Syntax :=
   then Elaborate.identsIn stx else stx.getArgs.flatMap slotIdents
 
 /-- Read `moduleName`'s scan from the index at `dbPath`.  `source` is the file's current text,
-    `ilean` its `.ilean` references, `renames` the `(old, new)` pairs being rewritten. -/
-public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs) (renames : Array (Name × Name)) :
+    `ilean` its `.ilean` references, `renames` the `(old, new)` pairs being rewritten.  Only the commands
+    holding a site of `renames` are rebuilt, unless `allCommands`. -/
+public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs) (renames : Array (Name × Name))
+    (allCommands : Bool) :
     IO (Except String Scan) := do
   let q := Db.escaped moduleName
   let stale := s!"{path}: the index rows of {moduleName} are not for this file's text; run `lean-refactor index`"
   let fileMap := FileMap.ofString source
-  -- the module's rows
-  let rows ← Db.queryRows dbPath
-    s!"select cast(b0 as varchar) sb0, cast(b1 as varchar) sb1, what, name, cast(recorded as varchar) recorded, resolved, locals, own, cast(shadowed as varchar) shadowed from rn_site where module = '{q}' order by b0, b1, what" fun j => do
-      some { b0 := ← (← col j "sb0").toNat?, b1 := ← (← col j "sb1").toNat?, what := ← col j "what", name := ← col j "name",
-             recorded := (col j "recorded") == some "1", resolved := (col j "resolved").getD "",
-             locals := (col j "locals").getD "", own := (col j "own").getD "",
-             shadowed := (col j "shadowed") == some "1" : SiteRow }
+  -- one client run for what needs nothing decided: the module's site (less the locals, see below), scope
+  -- and command rows, and the parser tokens its imports bring
+  let closure := s!"with recursive c(m) as (select '{q}' union select 'Init' union select e.dst from c join (select src, dst from import_edge union select module, dep from rn_closure) e on e.src = c.m)"
+  let first ← queryParts dbPath closure #[
+    ("site", s!"select cast(b0 as varchar) sb0, cast(b1 as varchar) sb1, what, name, cast(recorded as varchar) recorded, resolved, own, cast(shadowed as varchar) shadowed from rn_site where module = '{q}'",
+      "cast(sb0 as bigint), cast(sb1 as bigint), what"),
+    ("scope", s!"select cast(id as varchar) sid, cast(parent as varchar) sparent, cast(b0 as varchar) sb0, cast(b1 as varchar) sb1, ns, opens, options from rn_scope where module = '{q}'",
+      "cast(sid as bigint)"),
+    ("root", SyntaxQuery.nodeSql moduleName SyntaxQuery.rootsCond, "id"),
+    ("token", s!"select distinct name, scope from rn_env where module in (select m from c) and what = 'token'", "name, scope")]
+  let rows ← decoded path "site" first fun j => do
+    some { b0 := ← (← col j "sb0").toNat?, b1 := ← (← col j "sb1").toNat?, what := ← col j "what", name := ← col j "name",
+           recorded := (col j "recorded") == some "1", resolved := (col j "resolved").getD "",
+           locals := "", own := (col j "own").getD "",
+           shadowed := (col j "shadowed") == some "1" : SiteRow }
   let some srcRow := rows.find? (·.what == "source")
     | return .error s!"{path}: rn_site has no `source` row for {moduleName}; run `lean-refactor index`"
   unless srcRow.name == toString (hash source) do return .error stale
-  let scopes ← Db.queryRows dbPath
-    s!"select cast(id as varchar) sid, cast(parent as varchar) sparent, cast(b0 as varchar) sb0, cast(b1 as varchar) sb1, ns, opens, options from rn_scope where module = '{q}' order by id" fun j => do
-      let f := #[moduleName, ← col j "sid", ← col j "sparent", ← col j "sb0", ← col j "sb1", ← col j "ns", ← col j "opens", ← col j "options"]
-      (RenameRows.scopeOfFields f).toOption
+  let scopes ← decoded path "scope" first fun j => do
+    let f := #[moduleName, ← col j "sid", ← col j "sparent", ← col j "sb0", ← col j "sb1", ← col j "ns", ← col j "opens", ← col j "options"]
+    (RenameRows.scopeOfFields f).toOption
+  let tokenRows ← decoded path "token" first fun j => do
+    pure (← col j "name", (col j "scope").getD "")
   -- the trees below index `scopes` by row id: a dropped or misordered row would shift every later one
   for (r, i) in scopes.toList.zipIdx do
     if r.id != i then
       return .error s!"{path}: rn_scope row {r.id} sits at position {i} of {moduleName}'s rows; the rows are not 0..n-1 in order, or one does not parse"
-  let nodes ← SyntaxQuery.nodesOfModule dbPath moduleName
-  if nodes.isEmpty then return .error s!"{path}: syntax_node has no rows for {moduleName}; run `lean-refactor index`"
-  let mut kids : Array (Array Nat) := nodes.map fun _ => #[]
-  let mut roots := #[]
-  for n in nodes do
-    if n.parent < 0 then roots := roots.push n.id else kids := kids.modify n.parent.toNat (·.push n.id)
-  let commands ← match roots.mapM (rebuild source nodes kids) with
-    | .ok c => pure c
-    | .error e => return .error s!"{path}: {e}"
   -- the sites that name a renamed constant: the `.ilean`'s uses and definitions of it, and the
-  -- identifiers the elaborator resolved to it
+  -- identifiers the elaborator resolved to it.  `held` collects their starts: a command holding none
+  -- of them is never read, so its syntax rows are never loaded.
   let oldNames := renames.map (·.1)
   let isOld (n : Name) := oldNames.contains ((privateToUserName? n).getD n)
   let mut starts : Std.HashSet Nat := {}
@@ -143,6 +172,7 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
       if oldNames.any (·.toString == name) then
         for loc in info.usages ++ info.definition?.toArray do
           starts := starts.insert (fileMap.lspPosToUtf8Pos loc.range.start).byteIdx
+  let mut held : Array Nat := starts.toArray
   let mut lasts : Std.HashSet String := {}
   let addNames (s : Std.HashSet String) (n : Name) : Std.HashSet String :=
     n.components.foldl (init := s) fun s c => match c with | .str _ x => s.insert x | _ => s
@@ -152,24 +182,63 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
     let name ← match RenameRows.ofNameCell r.name with
       | .ok n => pure n
       | .error e => return .error s!"{path}:{r.b0}: rn_site name `{r.name}`: {e}"
-    let resolved ← match RenameRows.siteOfFields #["", toString r.b0, toString r.b1, "ident", r.name, "0", r.resolved, r.locals, "", "0"] with
+    let resolved ← match RenameRows.siteOfFields #["", toString r.b0, toString r.b1, "ident", r.name, "0", r.resolved, "", "", "0"] with
       | .ok s => pure s
       | .error e => return .error s!"{path}:{r.b0}: rn_site row: {e}"
     if starts.contains r.b0 || (resolved.resolved.getD []).any (isOld ·.1) then
       lasts := addNames lasts name
-    -- `namesOld` resolves the prefix of `f.eq_1`, so its constants must be there too
-    if let .str p s := name then if Meta.isEqnLikeSuffix s then lasts := addNames lasts p
+      held := held.push r.b0
+    -- `namesOld` resolves the prefix of `f.eq_1`, so its constants must be there too, and the command
+    -- holding it is read: the row resolves only the whole name
+    if let .str p s := name then
+      if Meta.isEqnLikeSuffix s then
+        lasts := addNames lasts p
+        held := held.push r.b0
+  -- The locals of an identifier are the bulk of the rows (every identifier of the file carries them) and
+  -- only a site reads them: the starts of `held`, and of a local bound under a renamed constant's field
+  -- name, whose own binding the declaring command reads.
+  let fields : List Name := oldNames.toList.map (·.updatePrefix .anonymous)
+  let mut wanted : Std.HashSet Nat := Std.HashSet.ofList held.toList
+  for r in rows do
+    if r.what == "fvar" then
+      if let .ok own := RenameRows.ofNameCell r.own then
+        if fields.contains own then wanted := wanted.insert r.b0
+  let roots ← decoded path "root" first fun j => (SyntaxQuery.nodeOfJson j).toOption
+  if roots.isEmpty then return .error s!"{path}: syntax_node has no rows for {moduleName}; run `lean-refactor index`"
+  -- the commands to rebuild: those holding a site, and the ones that open and close a scope
+  -- (`declarationSite` walks them to name the namespace around a declaration), or every one when
+  -- `allCommands` (a namespace move reads each `open`/`export` as well).  Roots and `sites` are both in
+  -- byte order: one merge pass.
+  let scopeKinds := [``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section, ``Lean.Parser.Command.end].map toString
+  let sites := held.qsort (· < ·)
+  let mut next := 0
+  let mut chosen := #[]
+  for n in roots do
+    while sites[next]?.any (· < n.b0) do next := next + 1
+    if allCommands || scopeKinds.contains n.kind || sites[next]?.any (· < n.b1) then chosen := chosen.push n
+  let second ← queryParts dbPath "" <|
+    (if wanted.isEmpty then #[] else
+      #[("locals", s!"select cast(b0 as varchar) sb0, locals from rn_site where module = '{q}' and what = 'ident' and b0 in ({", ".intercalate (wanted.toList.map toString)})", "sb0")]) ++
+    (if chosen.isEmpty then #[] else #[("node", SyntaxQuery.nodeSql moduleName (SyntaxQuery.subtreesCond chosen), "id")])
+  let localsAt := Std.HashMap.ofList (← decoded path "locals" second fun j => do
+    pure (← (← col j "sb0").toNat?, (col j "locals").getD "")).toList
+  let rows := rows.map fun r => if r.what == "ident" then { r with locals := (localsAt[r.b0]?).getD "" } else r
+  let nodes ← decoded path "node" second fun j => (SyntaxQuery.nodeOfJson j).toOption
+  let mut kids : Std.HashMap Nat (Array Nat) := {}
+  let mut byId : Std.HashMap Nat SyntaxRows.Node := {}
+  for n in nodes do
+    byId := byId.insert n.id n
+    if n.parent ≥ 0 then kids := kids.alter n.parent.toNat fun k => some ((k.getD #[]).push n.id)
+  let commands ← match chosen.mapM fun n => rebuild source byId kids n.id with
+    | .ok c => pure c
+    | .error e => return .error s!"{path}: {e}"
   -- the identifiers of the namespace slots, for `namespaceEdits`
   for cmd in commands do
     for id in slotIdents cmd do lasts := addNames lasts id.getId
   -- the environment: the closure's constants whose last component is among `lasts`
-  let closure := s!"with recursive c(m) as (select '{q}' union select 'Init' union select e.dst from c join (select src, dst from import_edge union select module, dep from rn_closure) e on e.src = c.m)"
   let envRows ← Db.queryRows dbPath
     s!"{closure} select distinct what, name, info, cast(prot as varchar) prot from rn_env where module in (select m from c) and what in ('const', 'alias', 'ns') and last in ({sqlList lasts.toArray})" fun j => do
       pure (← col j "what", ← col j "name", (col j "info").getD "", (col j "prot").getD "0")
-  let tokenRows ← Db.queryRows dbPath
-    s!"{closure} select distinct name, scope from rn_env where module in (select m from c) and what = 'token'" fun j => do
-      pure (← col j "name", (col j "scope").getD "")
   let mut env ← mkEmptyEnvironment
   env := env.setMainModule moduleName.toName
   for (what, cell, info, prot) in envRows do

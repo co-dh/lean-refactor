@@ -1394,6 +1394,11 @@ private def scanFile (path moduleName : String) : IO (Except UInt32 ScannedFile)
                patterns := patternRanges (termInfos trees), shadowed := expansionShadowed trees,
                isToken := fun c s => (Lean.Parser.getTokenTable c.env).find? s |>.isSome }
 
+/-- A moved declaration's NAMESPACE moves with it when the batch also moves a member of it into the
+    new one: then the headers and `open`s naming it move too, and every old name is gone. -/
+private def namespaceMoves (moved : List (Name × Name)) : List (Name × Name) :=
+  moved.filter fun (o, w) => moved.any fun (m, m') => m != o && o.isPrefixOf m && m' == m.replacePrefix o w
+
 /-- Set by `--no-index`: the run has no index rows, so each file is scanned by elaborating it (the
     children are told through `LEAN_REFACTOR_FORCE_ELAB`, which `scanFileFor` reads). -/
 initialize elaborateSites : IO.Ref Bool ← IO.mkRef false
@@ -1414,7 +1419,8 @@ private def scanFileFor (path moduleName : String) (renames : Array (Name × Nam
     IO.eprintln s!"{path}: no {ileanPath moduleName}: {why}"
     return .error 1
   let ilean := (← Ilean.load (ileanPath moduleName)).references
-  match ← SiteIndex.load (← Db.locate).db path moduleName source ilean renames with
+  match ← SiteIndex.load (← Db.locate).db path moduleName source ilean renames
+      (allCommands := !(namespaceMoves (renames.toList)).isEmpty) with
   | .error e => IO.eprintln e; return .error 1
   | .ok s => return .ok { source, fileMap := s.fileMap, commands := s.commands, references := ilean,
                           trees := s.trees, env := s.env, unrecorded := s.unrecorded, patterns := s.patterns,
@@ -1546,10 +1552,7 @@ private def dropOpenEntries (scan : ScannedFile) (edits : Array Edit) : Array Ed
 private def batchRenameEdits (scan : ScannedFile) (renames : Array Rename) (withDefinition : Bool)
     (survivor := false) : Except String (Array Edit × Array (Nat × String)) := do
   let moved := renames.toList.map fun r => (parseName r.declName, parseName r.replacement)
-  -- A moved declaration's NAMESPACE moves with it when the batch also moves a member of it into the
-  -- new one: then the headers and `open`s naming it move too, and every old name is gone.
-  let nsMoves := if withDefinition then moved.filter fun (o, w) =>
-    moved.any fun (m, m') => m != o && o.isPrefixOf m && m' == m.replacePrefix o w else []
+  let nsMoves := if withDefinition then namespaceMoves moved else []
   let removed := if withDefinition then moved.map (·.1) else []
   let mut kept : Array (String × Edit) := (← namespaceEdits scan nsMoves).map ("a namespace slot", ·)
   let mut failures := #[]
