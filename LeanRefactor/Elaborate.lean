@@ -14,18 +14,78 @@ public structure HeaderError where
   parsed : Bool
   messages : MessageLog
 
+public def moduleNameOfPath (path : String) : Except String String := do
+  unless path.endsWith ".lean" do throw s!"not a Lean source file: {path}"
+  let relative := if path.startsWith "./" then path.drop 2 else path
+  if relative.startsWith "/" then throw "source selector must be relative to the repository root"
+  pure <| (relative.dropEnd 5).replace "/" "."
+
+/-- The imports of `is` that lake builds: the toolchain's ship prebuilt and are no lake target. -/
+public def lakeTargets (is : Array Import) : IO (Array Name) := do
+  let lib := (← findSysroot) / "lib" / "lean"
+  is.map (·.module) |>.filterM fun m => return !(← (modToFilePath lib m "olean").pathExists)
+
+/-- Stop unless lake would build none of the imports of `paths` (`lake build --no-build`): `lake
+    setup-file` builds the stale ones, and a build started by a read races the children reading the
+    same `.olean`s, and leaves a preview's `.lake` changed. -/
+public def importsBuilt (paths : Array String) : IO Unit := do
+  let mut mods : Array Name := #[]
+  for p in paths do
+    let (is, _, log) ← Elab.parseImports (← IO.FS.readFile p) p
+    if log.hasErrors then
+      throw <| IO.userError s!"{p}: the import header does not parse:\n\
+        {"\n".intercalate (← log.toList.mapM (·.toString))}"
+    mods := mods ++ (← lakeTargets is.toArray)
+  let mods := mods.toList.eraseDups.map toString
+  if mods.isEmpty then return
+  let out ← IO.Process.output { cmd := "lake", args := #["build", "--no-build"] ++ mods.toArray }
+  unless out.exitCode == 0 do
+    throw <| IO.userError s!"{", ".intercalate paths.toList}: imports that are not up to date \
+      (lake names them):\n{out.stdout}{out.stderr}stopped before reading them; build them first: \
+      `lake build {" ".intercalate mods}`"
+
+/-- Where the parent keeps the setups it ran `lake setup-file` for (`withSetups`), and the variable
+    that hands that directory to the children: set, even empty, it marks a child, which never runs lake. -/
+builtin_initialize preparedSetups : IO.Ref (Option System.FilePath) ← IO.mkRef none
+public def setupsVar : String := "LEAN_REFACTOR_SETUPS"
+
+/-- The environment a child is spawned with: this process's prepared directory, else the one it
+    was handed as a child itself. -/
+public def childEnv : IO (Array (String × Option String)) := do
+  let dir ← match ← preparedSetups.get with
+    | some d => pure d.toString
+    | none => return #[(setupsVar, some ((← IO.getEnv setupsVar).getD ""))]
+  return #[(setupsVar, some dir)]
+
+private def preparedFile (dir : System.FilePath) (path : String) : System.FilePath :=
+  (dir / path).addExtension "setup.json"
+
 /-- `lake setup-file path`, the setup Lake hands the editor for a file no target builds: its last
-    line of output is the `ModuleSetup`. -/
-private def lakeSetupFile (path : String) (built : System.FilePath) : IO ModuleSetup := do
+    line of output is the `ModuleSetup`, returned with that line.  Its imports are checked first, so
+    it builds nothing. -/
+private def runSetupFile (path : String) (built : System.FilePath) : IO (ModuleSetup × String) := do
+  importsBuilt #[path]
   let out ← IO.Process.output { cmd := "lake", args := #["setup-file", path] }
-  let fail (why : String) : IO ModuleSetup := throw <| IO.userError s!"{path}: {built} does not exist \
-    (no build wrote it) and `lake setup-file {path}` {why}; run `lake build` on the module first"
+  let fail (why : String) : IO (ModuleSetup × String) := throw <| IO.userError s!"{path}: {built} does \
+    not exist (no build wrote it) and `lake setup-file {path}` {why}; run `lake build` on the module first"
   if out.exitCode != 0 then return ← fail s!"exited {out.exitCode}: {out.stderr.trimAscii}"
   let some line := (out.stdout.splitOn "\n").reverse.find? (·.startsWith "{")
     | fail s!"printed no setup: {out.stdout.trimAscii}"
   match Json.parse line >>= fromJson? with
-  | .ok setup => return setup
+  | .ok setup => return (setup, line)
   | .error e => fail s!"printed a setup that does not parse: {e}"
+
+/-- The setup of a file no build wrote one for: the one the parent prepared, else (in the parent
+    only) `runSetupFile`'s. -/
+private def lakeSetupFile (path : String) (built : System.FilePath) : IO ModuleSetup := do
+  let env? ← IO.getEnv setupsVar
+  let dir? := (← preparedSetups.get).orElse fun _ => env?.bind fun d => if d.isEmpty then none else some ⟨d⟩
+  if let some dir := dir? then
+    if ← (preparedFile dir path).pathExists then return ← ModuleSetup.load (preparedFile dir path)
+  if env?.isSome then
+    throw <| IO.userError s!"{path}: {built} does not exist and the parent prepared no setup for it; \
+      a child never runs `lake setup-file`, which builds"
+  return (← runSetupFile path built).1
 
 /-- Every `[name, hash]` pair anywhere in a lake trace: how a trace lists each input it hashed. -/
 private partial def hashPairs : Json → Array (String × String)
@@ -96,6 +156,30 @@ public def setupOf (path : String) (mainModule : Name) (refresh := false) : IO M
     IO.eprintln s!"{path}: the setup of its last build is out of date, so `lake setup-file`'s is used: {e}"
     return ← lakeSetupFile path file
   return setup
+
+/-- Run `k` with a setup prepared for every file of `paths` no build wrote one for: `lake setup-file`
+    once per file, serially, in this process, before `k` forks the children that elaborate them,
+    because each child running it would build the shared imports under its siblings' reads.
+    Inside another `withSetups`, it adds to that one's directory. -/
+public def withSetups {α : Type} (paths : Array String) (k : IO α) : IO α := do
+  let outer ← preparedSetups.get
+  let missing ← paths.filterM fun p => match moduleNameOfPath p with
+    | .ok m => return !(← (setupFile m.toName).pathExists) && !(← outer.anyM (preparedFile · p |>.pathExists))
+    | .error _ => pure false
+  if missing.isEmpty then return ← k
+  importsBuilt missing
+  let dir ← match outer with | some d => pure d | none => IO.FS.createTempDir
+  try
+    for p in missing do
+      let m := (moduleNameOfPath p).toOption.getD p
+      let file := preparedFile dir p
+      if let some parent := file.parent then IO.FS.createDirAll parent
+      IO.FS.writeFile file (← runSetupFile p (setupFile m.toName)).2
+    if outer.isSome then return ← k
+    preparedSetups.set (some dir)
+    try k finally preparedSetups.set none
+  finally
+    if outer.isNone then IO.FS.removeDirAll dir
 
 /-- Elaborate `t` against `ty?` and stop: the term half of a command that then compiles and runs it. -/
 private def elabTermOnly (t : Syntax) (ty? : Option Expr) : Elab.Command.CommandElabM Unit :=
