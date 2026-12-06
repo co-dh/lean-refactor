@@ -1280,7 +1280,7 @@ private def spellingFor (trees : Array Elab.InfoTree) (start : String.Pos.Raw)
     (recorded := false) (declares := true) (lctx : LocalContext := {})
     (isToken : Elab.CommandContextInfo → String → Bool := fun c s => (Lean.Parser.getTokenTable c.env).find? s |>.isSome) :
     Except String String := do
-  let some c := commandCtxAt? trees start | .error "no command scope recorded"
+  let some c := commandCtxAt? trees start | .error s!"no command scope recorded at byte {start.byteIdx} (`{text}`)"
   -- A field access `x.f` reads `f` in the namespace of `x`'s type; when the same batch renames that type
   -- to `new`'s namespace, `x`'s type moves with it, so only the last component moves here too.
   let sameNs := old.getPrefix == new.getPrefix || moved.contains (old.getPrefix, new.getPrefix)

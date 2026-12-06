@@ -60,6 +60,8 @@ private partial def rebuild (source : String) (nodes : Array SyntaxRows.Node) (k
   | "atom" => return .atom info text
   | "missing" => return .missing
   | "ident" =>
+    -- an ident with no source text is a `hygieneInfo` marker: no spelling, nothing resolves it
+    if text.isEmpty then return .ident info text.toRawSubstring .anonymous []
     let some name := Syntax.decodeNameLit ("`" ++ text)
       | throw s!"syntax_node: the identifier at {n.b0}-{n.b1} reads `{text}`, which is no name"
     return .ident info text.toRawSubstring name []
@@ -106,8 +108,8 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
   let fileMap := FileMap.ofString source
   -- the module's rows
   let rows ← Db.queryRows dbPath
-    s!"select cast(b0 as varchar) b0, cast(b1 as varchar) b1, what, name, cast(recorded as varchar) recorded, resolved, locals, own, cast(shadowed as varchar) shadowed from rn_site where module = '{q}' order by b0, b1" fun j => do
-      some { b0 := ← (← col j "b0").toNat?, b1 := ← (← col j "b1").toNat?, what := ← col j "what", name := ← col j "name",
+    s!"select cast(b0 as varchar) sb0, cast(b1 as varchar) sb1, what, name, cast(recorded as varchar) recorded, resolved, locals, own, cast(shadowed as varchar) shadowed from rn_site where module = '{q}' order by b0, b1, what" fun j => do
+      some { b0 := ← (← col j "sb0").toNat?, b1 := ← (← col j "sb1").toNat?, what := ← col j "what", name := ← col j "name",
              recorded := (col j "recorded") == some "1", resolved := (col j "resolved").getD "",
              locals := (col j "locals").getD "", own := (col j "own").getD "",
              shadowed := (col j "shadowed") == some "1" : SiteRow }
@@ -115,9 +117,13 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
     | return .error s!"{path}: rn_site has no `source` row for {moduleName}; run `lean-refactor index`"
   unless srcRow.name == toString (hash source) do return .error stale
   let scopes ← Db.queryRows dbPath
-    s!"select cast(id as varchar) id, cast(parent as varchar) parent, cast(b0 as varchar) b0, cast(b1 as varchar) b1, ns, opens, options from rn_scope where module = '{q}' order by id" fun j => do
-      let f := #[moduleName, ← col j "id", ← col j "parent", ← col j "b0", ← col j "b1", ← col j "ns", ← col j "opens", ← col j "options"]
+    s!"select cast(id as varchar) sid, cast(parent as varchar) sparent, cast(b0 as varchar) sb0, cast(b1 as varchar) sb1, ns, opens, options from rn_scope where module = '{q}' order by id" fun j => do
+      let f := #[moduleName, ← col j "sid", ← col j "sparent", ← col j "sb0", ← col j "sb1", ← col j "ns", ← col j "opens", ← col j "options"]
       (RenameRows.scopeOfFields f).toOption
+  -- the trees below index `scopes` by row id: a dropped or misordered row would shift every later one
+  for (r, i) in scopes.toList.zipIdx do
+    if r.id != i then
+      return .error s!"{path}: rn_scope row {r.id} sits at position {i} of {moduleName}'s rows; the rows are not 0..n-1 in order, or one does not parse"
   let nodes ← SyntaxQuery.nodesOfModule dbPath moduleName
   if nodes.isEmpty then return .error s!"{path}: syntax_node has no rows for {moduleName}; run `lean-refactor index`"
   let mut kids : Array (Array Nat) := nodes.map fun _ => #[]
@@ -157,8 +163,7 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
   for cmd in commands do
     for id in slotIdents cmd do lasts := addNames lasts id.getId
   -- the environment: the closure's constants whose last component is among `lasts`
-  let closure := s!"with recursive c(m) as (select '{q}' union select 'Init' union select e.dst from c join import_edge e on e.src = c.m \
-    union select r.dep from c join rn_closure r on r.module = c.m)"
+  let closure := s!"with recursive c(m) as (select '{q}' union select 'Init' union select e.dst from c join (select src, dst from import_edge union select module, dep from rn_closure) e on e.src = c.m)"
   let envRows ← Db.queryRows dbPath
     s!"{closure} select distinct what, name, info, cast(prot as varchar) prot from rn_env where module in (select m from c) and what in ('const', 'alias', 'ns') and last in ({sqlList lasts.toArray})" fun j => do
       pure (← col j "what", ← col j "name", (col j "info").getD "", (col j "prot").getD "0")
