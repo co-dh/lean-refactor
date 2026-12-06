@@ -2634,6 +2634,13 @@ private def renameDeclStage (path stagePath : String) (renames : Array Rename) :
     IO.FS.writeFile stagePath updated
     return 0
 
+/-- A failed child's first three nonblank stderr lines, verbatim.  A child writes only its failures
+    there, each from the elaborator's message log (`msg.toString`, position included) or a refusal
+    of its own, so no text is matched to find "the error"; a child that wrote none is said to have. -/
+private def firstErrors (output : IO.Process.Output) : String :=
+  let lines := (output.stderr.splitOn "\n").filter (·.any (!·.isWhitespace))
+  if lines.isEmpty then s!"exit {output.exitCode} and nothing on stderr" else "; ".intercalate (lines.take 3)
+
 /-- Fork a staging child per file, swap every staged file in at once, and check with ONE capped
     repository build; any failure restores every file.  This is the shape a cross-file edit needs —
     no per-file check can pass while the change is half applied.  A child exits 3 to say its file is
@@ -2653,17 +2660,24 @@ private def stagedGlob (pattern description : String)
   IO.println s!"staged {selected.size} file(s) on {jobs} worker(s) in {(← IO.monoMsNow) - started} ms"
   let mut staged : Array String := #[]
   let mut failed := false
+  let mut failures : Array (String × String) := #[]
+  let stdout ← IO.getStdout
   for (path, output) in selected.zip outputs do
-    unless output.stdout.isEmpty do IO.print output.stdout
+    -- Flush before stderr: the two streams are separate buffers, and a redirected log otherwise
+    -- splits one file's lines with the next file's error.
+    unless output.stdout.isEmpty do IO.print output.stdout; stdout.flush
     unless output.stderr.isEmpty do IO.eprint output.stderr
     if output.exitCode == 0 then staged := staged.push path
     else if output.exitCode != 3 then
       IO.eprintln s!"{path}: staging child exited {output.exitCode}"
       failed := true
+      failures := failures.push (path, firstErrors output)
   let stagedFiles := staged
   if failed then
     dropStagedFiles stagedFiles
-    IO.eprintln s!"staging failed ({description}); nothing was written"
+    -- Repeat each failure at the end: the children's errors are screens above the verdict.
+    IO.eprintln s!"staging failed ({description}) in {failures.size} file(s); nothing was written:"
+    for (path, errs) in failures do IO.eprintln s!"  {path}: {errs}"
     return 1
   if stagedFiles.isEmpty then
     IO.eprintln s!"no file matching `{pattern}` is affected: {description}"
