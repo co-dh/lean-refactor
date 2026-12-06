@@ -50,10 +50,22 @@ if out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only 2>&1); 
 fi
 echo "$out"
 check "$out" 'Extra/E.lean: no .lake/build/lib/lean/Extra/E.ilean'
-check "$out" 'Extra/D.lean: no .lake/build/lib/lean/Extra/D.ilean'
+check "$out" 'Extra/D.lean: no .lake/build/lib/lean/Extra/D.ilean: no `lean_lib` or `lean_exe` of the package builds Extra/D.lean'
 case "$out" in *'unknown target'*) echo "test-rename-builds: Extra.F was handed to lake build"; fail=1 ;; esac
 [ "$(snapshot)" = "$before" ] || { echo "test-rename-builds: the preview over E changed .lake/build"; fail=1; }
 rm Extra/E.lean Extra/F.lean
+
+# (f) A `lean_exe` root under its own `srcDir` is a module of the package (`gates/Gates.lean` is `Gates`, not `gates.Gates`):
+# unbuilt, the error says it did not build; after `lake build gates`, the index reads its rows and the preview names it.
+if out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only --in 'gates/**.lean' 2>&1); then
+  echo "$out"; echo "test-rename-builds: a preview over the unbuilt exe root exited 0"; fail=1
+fi
+echo "$out"
+check "$out" 'gates/Gates.lean: no .lake/build/lib/lean/Gates.ilean: Gates did not build'
+"$root/scripts/cap" lake build -q gates
+out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only --in 'gates/**.lean' 2>&1) || { echo "$out"; echo "test-rename-builds: the preview over the built exe root exited $?"; exit 1; }
+echo "$out"
+check "$out" 'gates/Gates.lean:3: "N.inter" -> "N.meet"'
 
 echo '-- edited, not built' >> Fix/A.lean
 before=$(snapshot)

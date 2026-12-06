@@ -4,3 +4,8 @@ defaultTargets = ["Fix"]
 [[lean_lib]]
 name = "Fix"
 globs = ["Fix.+"]
+
+[[lean_exe]]
+name = "gates"
+srcDir = "gates"
+root = "Gates"
