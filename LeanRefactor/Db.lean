@@ -456,22 +456,83 @@ private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
     | _ => throw bad
   | _ => throw bad
 
-private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String)
-    (timeoutSecs? : Option Nat := none) : IO (UInt32 × String × String × String) := do
+/-- A `duckdb` CLI kept open on pipes for the life of this process, attached to one Quack server: every
+    query of this process goes through it, so a process starts one `duckdb` (the extensions and the
+    `ATTACH` once), not one per query.  `-bail`: the first error ends the client, so a statement after
+    a failed one never runs; the next query starts a fresh client.  Its stderr is read only after it ended:
+    a thread blocked on that pipe would keep this process from exiting. -/
+private structure Client where
+  child : IO.Process.Child ⟨.piped, .piped, .piped⟩
+  port  : Nat
+  token : String
+  seq   : IO.Ref Nat
+
+/-- Clients by db path.  The lock is held for a whole request, so threads never interleave on a pipe. -/
+private initialize clients : Std.Mutex (Std.HashMap String Client) ← Std.Mutex.new {}
+
+private def spawnClient (info : ServerInfo) : IO Client := do
   let bin ← duckdbBin
-  let tmp := s!"{dbPath}.{← IO.Process.getPID}.qq.sql.tmp"
-  -- `-no-agent` + `SET errors_as_json = true`: `-agent` double-executes Quack RPCs in DuckDB v2.0.1.
-  let qsql := s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nFROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');\n"
-  writeSecretFile tmp qsql
-  try
-    let duckArgs := #["-no-agent", "-json", "-f", tmp]
-    let (cmd, args) := match timeoutSecs? with
-      | some secs => ("timeout", #[toString secs, bin] ++ duckArgs)
-      | none => (bin, duckArgs)
-    let out ← IO.Process.output { cmd, args, env := noProxy }
-    return (out.exitCode, out.stdout, out.stderr, s!"{cmd} {" ".intercalate args.toList}")
-  finally
-    removeIfPresent tmp
+  let child ← IO.Process.spawn { cmd := bin, args := #["-no-agent", "-json", "-bail"], env := noProxy, stdin := .piped, stdout := .piped, stderr := .piped }
+  return { child, port := info.port, token := info.token, seq := ← IO.mkRef 0 }
+
+/-- The output lines before `line` (the answer to the marker query), `none` when the stream ends first. -/
+private partial def readUntil (h : IO.FS.Handle) (line : String) (acc : String := "") : IO (Option String) := do
+  let l ← h.getLine
+  if l.isEmpty then return none
+  if l.trimAscii.toString == line then return some acc
+  readUntil h line (acc ++ l)
+
+/-- Send `sql` (and, on a fresh client, its init) and read until the marker row `ask` appended; a dead or
+    timed-out client yields exit code, `err` text, never an empty answer.  The query is written by its own
+    thread, because the client answers while it still reads: one thread doing both deadlocks once a pipe fills. -/
+private def ask (c : Client) (init sql : String) (timeoutSecs? : Option Nat) : IO (UInt32 × String × String) := do
+  let mark := s!"lr_end_{← IO.Process.getPID}_{← c.seq.modifyGet fun n => (n, n + 1)}"
+  let line := s!"[\{\"lr_end\":\"{mark}\"}]"
+  let sent ← IO.asTask (prio := .dedicated) do
+    c.child.stdin.putStr s!"{init}{sql}\n;\nSELECT '{mark}' AS lr_end;\n"
+    c.child.stdin.flush
+  let reader ← IO.asTask (prio := .dedicated) (readUntil c.child.stdout line)
+  let mut note := ""
+  if let some secs := timeoutSecs? then
+    let deadline := (← IO.monoMsNow) + secs * 1000
+    while !(← IO.hasFinished reader) && (← IO.monoMsNow) < deadline do IO.sleep 5
+    unless ← IO.hasFinished reader do
+      c.child.kill
+      note := s!"\ntimed out after {secs} s"
+  let ans ← IO.ofExcept reader.get
+  if let some out := ans then return (0, out, "")
+  if let .error e := sent.get then note := note ++ s!"\nwriting the query to the client failed: {e}"
+  let rc ← c.child.wait
+  let err ← c.child.stderr.readToEnd
+  return (if rc == 0 then 1 else rc, "", err ++ note)
+
+/-- Run `sql` on the server of `info` through this process's client for `dbPath`, starting it if needed:
+    `(exit code, stdout, stderr, the client's description)`; the client is dropped when it ended. -/
+private def clientRun (dbPath : String) (info : ServerInfo) (sql : String) (timeoutSecs? : Option Nat := none) :
+    IO (UInt32 × String × String × String) :=
+  clients.atomically do
+    let old? := (← get).get? dbPath
+    if let some c := old?.filter fun c => c.port != info.port || c.token != info.token then
+      c.child.kill; _ ← c.child.wait; modify (·.erase dbPath)
+    let (c, init) ← match (← get).get? dbPath with
+      | some c => pure (c, "")
+      | none => do
+        let c ← spawnClient info
+        modify (·.insert dbPath c)
+        pure (c, s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n")
+    let (rc, out, err) ← ask c init sql timeoutSecs?
+    if rc != 0 then modify (·.erase dbPath)
+    return (rc, out, err, s!"duckdb client of quack:localhost:{info.port}")
+
+/-- End this process's client for `dbPath`, if any (its server is going away). -/
+private def closeClient (dbPath : String) : IO Unit :=
+  clients.atomically do
+    if let some c := (← get).get? dbPath then
+      c.child.kill; _ ← c.child.wait; modify (·.erase dbPath)
+
+private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String)
+    (timeoutSecs? : Option Nat := none) : IO (UInt32 × String × String × String) :=
+  clientRun dbPath info s!"FROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');" timeoutSecs?
 
 /-- `none` when the server answers, else why it did not (the failed command's exit code and stderr). -/
 private def pingServer (dbPath : String) (info : ServerInfo) (timeoutSecs : Nat := 2) : IO (Option String) := do
@@ -678,41 +739,30 @@ public def stopServer (dbPath : String) : IO Unit := do
           unless rc2 == 0 do
             IO.eprintln s!"warning: {cmd2} (quack_stop) failed (exit {rc2}): {oneLine (formatDuckStderr err2)}"
         killPid info.pid
+    closeClient dbPath
     removeIfPresent (quackPath dbPath)
     removeIfPresent (dbPath ++ ".quack.err")
     removeIfPresent (usedPath dbPath)
 
 private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
     (retryTransient : Bool) : IO (Except (String × Option DuckError) String) := do
-  let bin ← duckdbBin
-  let pid ← IO.Process.getPID
-  let tmp := s!"{dbPath}.{pid}.sql.tmp"
-  -- `-no-agent` + `SET errors_as_json = true`: `-agent` double-executes Quack-attached DDL/DML in DuckDB v2.0.1.
-  let clientSql := s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
-  writeSecretFile tmp clientSql
   IO.FS.writeFile (usedPath dbPath) ""
-  try
-    let args := #["-no-agent", "-json", "-f", tmp]
-    let cmdStr := s!"{bin} {" ".intercalate args.toList}"
-    let fail (out : IO.Process.Output) (derr? : Option DuckError) :=
-      Except.error (s!"{cmdStr} failed (exit {out.exitCode}): {formatDuckStderr out.stderr}", derr?)
-    let rec go : Nat → IO (Except (String × Option DuckError) String)
-      | 0 => do
-        let out ← IO.Process.output { cmd := bin, args, env := noProxy }
-        if out.exitCode == 0 then return .ok out.stdout
-        return fail out (parseDuckError out.stderr)
-      | n + 1 => do
-        let out ← IO.Process.output { cmd := bin, args, env := noProxy }
-        if out.exitCode == 0 then return .ok out.stdout
-        let derr? := parseDuckError out.stderr
-        if derr?.any (classifyDuckError .transient) then
+  let pid ← IO.Process.getPID
+  let once : IO (Except (String × Option DuckError) String) := do
+    let (rc, out, err, cmd) ← clientRun dbPath info sql
+    if rc == 0 then return .ok out
+    return .error (s!"{cmd} failed (exit {rc}): {formatDuckStderr err}", parseDuckError err)
+  let rec go : Nat → IO (Except (String × Option DuckError) String)
+    | 0 => once
+    | n + 1 => do
+      match ← once with
+      | .error e =>
+        if e.2.any (classifyDuckError .transient) then
           IO.sleep (UInt32.ofNat (50 * (5 - n) + (pid.toNat % 37)))
           go n
-        else
-          return fail out derr?
-    go (if retryTransient then 4 else 0)
-  finally
-    removeIfPresent tmp
+        else return .error e
+      | ok => return ok
+  go (if retryTransient then 4 else 0)
 
 private def getServerInfo (dbPath : String) : IO ServerInfo := do
   if let some info := (← serverCache.get).get? dbPath then
