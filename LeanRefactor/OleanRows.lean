@@ -2,6 +2,7 @@ module
 
 import Lean
 public import LeanRefactor.Db
+import LeanRefactor.RenameRows
 
 open Lean
 
@@ -14,6 +15,10 @@ public structure Rows where
   declRanges : Array String
   deps     : Array String
   imports   : Array String
+  /-- `rn_env` records of these modules (`RenameRows.envRows`). -/
+  envs      : Array String
+  /-- Every module these import directly, once: where the modules outside the project start. -/
+  direct    : Array Name
 
 /-- Kind string for a constant, or `none` for recursors and quotients, which belong to their inductive
     and get no row of their own.  A constructor gets one: a note cites `ConsList.wrap` by name and key
@@ -228,6 +233,8 @@ public def ofModules (modules : Array Name) (buildDir : String := Db.buildDir) :
   let mut declRanges := #[]
   let mut deps := #[]
   let mut imports := #[]
+  let mut envs := #[]
+  let mut direct : NameSet := ∅
   for mod in modules do
     let parts ← (oleanParts buildDir mod).filterM fun p => do System.FilePath.pathExists p
     if parts.isEmpty then
@@ -252,6 +259,8 @@ public def ofModules (modules : Array Name) (buildDir : String := Db.buildDir) :
     -- for one edge, and the table's key refuses the second.
     for dst in (datas[0]!.imports.map (·.module)).toList.eraseDups do
       imports := imports.push s!"{toString mod}{Db.fieldSep}{toString dst}"
+      direct := direct.insert dst
+    envs := envs ++ RenameRows.envRows mod datas
     -- A name already seen keeps its first range, as `addDeclarationRanges` does.
     let mut seen : Std.HashSet Name := ∅
     for data in datas do
@@ -300,6 +309,6 @@ public def ofModules (modules : Array Name) (buildDir : String := Db.buildDir) :
         deps := deps.push s!"{name}{Db.fieldSep}{toString dst}{Db.fieldSep}{toString mod}\
           {Db.fieldSep}{if inType.contains dst then "1" else "0"}\
           {Db.fieldSep}{if inValue.contains dst then "1" else "0"}"
-  return { declInfos, declRanges, deps, imports }
+  return { declInfos, declRanges, deps, imports, envs, direct := direct.toArray }
 
 end LeanRefactor.OleanRows

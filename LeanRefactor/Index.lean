@@ -6,6 +6,7 @@ import LeanRefactor.Elaborate
 import LeanRefactor.Fork
 import LeanRefactor.IleanRows
 import LeanRefactor.OleanRows
+import LeanRefactor.RenameRows
 import LeanRefactor.SyntaxRows
 
 open Lean LeanRefactor.Fork
@@ -140,6 +141,9 @@ private def deletePartitionsSql (modules : Array String) : String :=
   s!"delete from src_ref where module in ({list});\n" ++
   s!"delete from open_ns where module in ({list});\n" ++
   s!"delete from use_attr where module in ({list});\n" ++
+  s!"delete from rn_scope where module in ({list});\n" ++
+  s!"delete from rn_site where module in ({list});\n" ++
+  s!"delete from rn_env where module in ({list});\n" ++
   -- Before the `module` rows they point at, or the ids are gone and the nodes are orphans.
   s!"delete from syntax_node where module in (select id from module where name in ({list}));\n" ++
   s!"delete from module where name in ({list});\n"
@@ -228,6 +232,52 @@ private def rebuildMixed (stale : Array Module) : IO Bool := do
     throw <| IO.userError s!"`lake {" ".intercalate args.toList}` exited {out.exitCode}:\n{out.stdout}{out.stderr}"
   return true
 
+/-- The `rn_env` and `rn_closure` rows of every module outside the project that `direct` reaches
+    through imports, read once per `.olean` key (`RenameRows.foreignKey`): the modules the key of
+    `rn_foreign` still matches are followed through their stored `rn_closure` rows and not read.
+    The project is the stored `module` rows and `stale`; the SQL deletes what a re-read replaces.
+    Returns `(rn_env, rn_closure, rn_foreign, delete SQL)`. -/
+private def foreignRows (dbPath : String) (stale : Array String) (direct : Array Name) :
+    IO (Array String × Array String × Array String × String) := do
+  initSearchPath (← findSysroot)
+  let pairs (sql a b : String) : IO (Array (String × String)) := do
+    let .arr rs ← Db.query dbPath sql | throw <| IO.userError s!"{dbPath}: `{sql}` did not return an array"
+    rs.mapM fun r => match r.getObjValAs? String a, r.getObjValAs? String b with
+      | .ok x, .ok y => pure (x, y)
+      | _, _ => throw <| IO.userError s!"{dbPath}: `{sql}`: row {r.compress} lacks {a} or {b}"
+  let storedKey : Std.HashMap String String := (← pairs "select module, olean_hash from rn_foreign;" "module" "olean_hash").foldl
+    (fun m (k, v) => m.insert k v) {}
+  let storedDeps : Std.HashMap String (Array String) := (← pairs "select module, dep from rn_closure;" "module" "dep").foldl
+    (fun m (k, v) => m.insert k ((m.getD k #[]).push v)) {}
+  let project : Std.HashSet String := (← pairs "select name, name as n from module;" "name" "n").foldl
+    (fun s (k, _) => s.insert k) (stale.foldl (·.insert ·) {})
+  let mut todo := direct
+  let mut seen : Std.HashSet String := {}
+  let mut envs := #[]
+  let mut closure := #[]
+  let mut keys := #[]
+  let mut del := ""
+  repeat
+    let some m := todo.back? | break
+    todo := todo.pop
+    let ms := toString m
+    if seen.contains ms || project.contains ms then continue
+    seen := seen.insert ms
+    let key ← tryCatch (RenameRows.foreignKey m) fun e =>
+      throw <| IO.userError s!"{ms}: an import of the project, but its .olean is not found: {e}"
+    if storedKey[ms]? == some key then
+      todo := todo ++ (storedDeps.getD ms #[]).map String.toName
+    else
+      let (e, c, deps) ← RenameRows.readForeign m
+      envs := envs ++ e
+      closure := closure ++ c
+      keys := keys.push (Db.row #[ms, key])
+      let q := Db.escaped ms
+      del := del ++ s!"delete from rn_env where module = '{q}';\ndelete from rn_closure where module = '{q}';\n\
+        delete from rn_foreign where module = '{q}';\n"
+      todo := todo ++ deps
+  return (envs, closure, keys, del)
+
 /-- Refresh the index at `dbPath` from this package's `Db.buildDir`.
     Returns (modules re-extracted, modules dropped, source-less artefacts skipped).
 
@@ -256,13 +306,16 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
     useSites := useSites ++ rows.useSites
   -- ONE import for the whole stale set: the memory rule of this project is one environment per
   -- refresh, never one per module.
-  let oleanRows ← if stale.isEmpty then pure { declInfos := #[], declRanges := #[], deps := #[], imports := #[] } else
+  let oleanRows ← if stale.isEmpty then
+      pure { declInfos := #[], declRanges := #[], deps := #[], imports := #[], envs := #[], direct := #[] } else
     try OleanRows.ofModules (stale.map (·.srcName))
     catch e => throw <| IO.userError s!"cannot import the modules to index: {e}\n\
       the build directory holds an artefact whose imports no longer resolve; \
       rebuild with `lake build`, or delete the stale artefacts under {buildDir}"
   -- Numbering from the largest id ever handed out: a deleted and re-inserted module needs a fresh id.
   let firstId ← (· + 1) <$> Db.queryNat dbPath "select coalesce(max(id), 0) as m from module;" "m"
+  let (foreignEnvs, foreignClosure, foreignKeys, foreignDelete) ←
+    if stale.isEmpty then pure (#[], #[], #[], "") else foreignRows dbPath (stale.map (·.name)) oleanRows.direct
   let moduleRows := stale.mapIdx fun i m =>
     Db.row #[toString (firstId + i), m.name, (me.map (· / m.source |>.toString)).getD m.source, "", ""]
   let self := (← IO.appPath).toString
@@ -279,8 +332,11 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
     let mut txSql := "begin;\n" ++
       "delete from syntax_node_in;\n" ++
       "delete from decl_stmt_in;\n" ++
-      deletePartitionsSql (stale.map (·.name) ++ removed)
+      deletePartitionsSql (stale.map (·.name) ++ removed) ++ foreignDelete
     for (table, recs) in [
+        ("rn_env", oleanRows.envs ++ foreignEnvs),
+        ("rn_closure", foreignClosure),
+        ("rn_foreign", foreignKeys),
         ("decl_range", oleanRows.declRanges),
         ("use_site", useSites),
         ("decl_info", oleanRows.declInfos),
@@ -310,7 +366,9 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
         let s4 ← stage s!"b{i}" "use_attr" groups[4]!
         unless s0.isEmpty do txSql := txSql ++ s0 ++ internStagedNodesSql
         unless s1.isEmpty do txSql := txSql ++ s1 ++ attachStatementsSql
-        txSql := txSql ++ s2 ++ s3 ++ s4
+        let s5 ← stage s!"b{i}" "rn_scope" groups[5]!
+        let s6 ← stage s!"b{i}" "rn_site" groups[6]!
+        txSql := txSql ++ s2 ++ s3 ++ s4 ++ s5 ++ s6
     let failedNames := failed.foldl (fun (s : Std.HashSet String) (n, _) => s.insert n) ∅
     txSql := txSql ++ recordHashesSql (stale.filter (!failedNames.contains ·.name)) ++ "commit;\n"
     -- One transaction per refresh: concurrent Quack readers see the previous index until commit.

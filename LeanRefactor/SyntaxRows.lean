@@ -4,6 +4,7 @@ import Lean
 public import LeanRefactor.Db
 import LeanRefactor.Elaborate
 import LeanRefactor.OleanRows
+import LeanRefactor.RenameRows
 
 open Lean
 
@@ -34,6 +35,9 @@ public structure Rows where
   attrs : Array String
   /-- `open_ns` records: every namespace in force, with each module that declares it. -/
   opens : Array String
+  /-- `rn_scope` and `rn_site` records (`RenameRows`): what a rename reads instead of elaborating. -/
+  scopes : Array String
+  sites  : Array String
 
 /-- One node of the flattened tree. `id` is the node's index in preorder, `parent` the id of the
     enclosing node (-1 for a root command), so a subtree is a contiguous id range and "the innermost
@@ -273,7 +277,9 @@ public def ofFile (path moduleName : String) (skipRuns : Bool) : IO (Option Rows
   let (references, _) ← (Server.findModuleRefs inputCtx.fileMap trees).toLspModuleRefs
   let (refs, opens) := needRows moduleName frontend.commandState
     (Elaborate.unrecordedIdents inputCtx.fileMap references trees frontend.commands)
-  return some { stmts, refs, opens, attrs := attrRows moduleName frontend.commandState.env, nodes := (nodesOfCommands frontend.commands).map (fun n =>
+  return some { stmts, refs, opens,
+    scopes := RenameRows.scopeRows moduleName trees,
+    sites := RenameRows.siteRows moduleName inputCtx.fileMap references trees frontend.commands, attrs := attrRows moduleName frontend.commandState.env, nodes := (nodesOfCommands frontend.commands).map (fun n =>
     Db.row #[moduleName, toString n.id, toString n.parent, n.kind, toString n.b0, toString n.b1,
              Db.cell n.hash, toString n.nodes]) }
 

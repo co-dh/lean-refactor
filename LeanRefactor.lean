@@ -1052,13 +1052,6 @@ private structure ScannedFile where
       candidate text against it, which the file's own declarations in scope would make impossible. -/
   env : Environment
 
-/-- Every `TermInfo` of `trees`, each with the context it was elaborated in. -/
-private def termInfos (trees : Array Elab.InfoTree) : Array (Elab.ContextInfo × Elab.TermInfo) :=
-  trees.foldl (init := #[]) fun acc tree =>
-    tree.foldInfo (fun ci info acc => match info with
-      | .ofTermInfo ti => acc.push (ci, ti)
-      | _ => acc) acc
-
 /-- The identifier a site's text is, read by the term parser, and whether it is `@`-explicit. -/
 private def siteIdent? (env : Environment) (text : String) : Option (Bool × Name) := do
   let stx ← (Parser.runParserCategory env `term text).toOption
@@ -1394,9 +1387,7 @@ private def inTemplate (scan : ScannedFile) (p : String.Pos.Raw) : Bool :=
     prefix of `id`, as Lean's local resolution reads `n.f` as the local `n` projected. -/
 private def shadowedAtExpansion (trees : Array Elab.InfoTree) (id : Name) : Bool :=
   trees.any fun t => t.foldInfo (init := false) fun _ info acc => acc || match info with
-    | .ofMacroExpansionInfo m => (identsIn m.output).any (·.getId == id) &&
-        (List.range id.getNumParts).any fun i =>
-          (m.lctx.findFromUserName? ((id.components.take (i + 1)).foldl Name.append .anonymous)).isSome
+    | .ofMacroExpansionInfo m => (identsIn m.output).any (·.getId == id) && lctxShadows m.lctx id
     | _ => false
 
 /-- Every site in `scan` that names the CONSTANT `r.declName` — never an identifier that merely ends
@@ -1546,21 +1537,6 @@ private def reportLines (path source : String) (edits : Array Edit) : Array Stri
 
 private def reportEdits (path source : String) (edits : Array Edit) : IO Unit := do
   for line in reportLines path source edits do IO.println line
-
-/-- The source ranges of every pattern of every `match` the elaborator ran.  `fun ⟨a, b⟩`, `let ⟨a, b⟩ :=`,
-    `if let`, a `do` pattern, `intro ⟨a, b⟩` and an equation-style definition all reach the elaborator as
-    a `match` whose patterns are the author's own syntax, so their ranges are original. -/
-private def patternRanges (infos : Array (Elab.ContextInfo × Elab.TermInfo)) : Array Syntax.Range := Id.run do
-  let mut ranges := #[]
-  for (_, ti) in infos do
-    unless ti.stx.isOfKind ``Lean.Parser.Term.match do continue
-    for alts in ti.stx.getArgs do
-      unless alts.isOfKind ``Lean.Parser.Term.matchAlts do continue
-      for alt in alts[0].getArgs do
-        for pats in alt[1].getSepArgs do
-          for pat in pats.getSepArgs do
-            if let some r := pat.getRange? (canonicalOnly := true) then ranges := ranges.push r
-  return ranges
 
 /-- Rewrite every reference in `path` named by `renames`.  The declarations' own binding sites are
     left alone; use `rename-decl` to move both.  `inPattern?` keeps only the uses in a pattern (`true`)
@@ -5810,7 +5786,7 @@ def main (args : List String) : IO UInt32 := do
         IO.eprint child.stderr; IO.print child.stdout; return child.exitCode
       -- `groupSep` unconditionally, so a reader always sees `Db.childGroupCount` groups; a child
       -- that failed prints nothing at all, and that is the case `Db.childGroups` tells apart.
-      IO.print (Db.groupSep.intercalate ([rows.nodes, rows.stmts, rows.refs, rows.opens, rows.attrs].map
+      IO.print (Db.groupSep.intercalate ([rows.nodes, rows.stmts, rows.refs, rows.opens, rows.attrs, rows.scopes, rows.sites].map
         (Db.recordSep.intercalate ·.toList)))
       return 0
   | ["uses", declName] => return ← usesReport declName

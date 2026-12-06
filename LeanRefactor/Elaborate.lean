@@ -386,4 +386,40 @@ public def unrecordedIdents (fileMap : FileMap) (refs : Lsp.ModuleRefs) (trees :
         if let some c := commandCtxAt? trees range.start then out := out.push (stx, c)
   return out
 
+/-- Every `TermInfo` of `trees`, each with the context it was elaborated in. -/
+public def termInfos (trees : Array Elab.InfoTree) : Array (Elab.ContextInfo × Elab.TermInfo) :=
+  trees.foldl (init := #[]) fun acc tree =>
+    tree.foldInfo (fun ci info acc => match info with
+      | .ofTermInfo ti => acc.push (ci, ti)
+      | _ => acc) acc
+
+/-- The source ranges of every pattern of every `match` the elaborator ran.  `fun ⟨a, b⟩`, `let ⟨a, b⟩ :=`,
+    `if let`, a `do` pattern, `intro ⟨a, b⟩` and an equation-style definition all reach the elaborator as
+    a `match` whose patterns are the author's own syntax, so their ranges are original. -/
+public def patternRanges (infos : Array (Elab.ContextInfo × Elab.TermInfo)) : Array Syntax.Range := Id.run do
+  let mut ranges := #[]
+  for (_, ti) in infos do
+    unless ti.stx.isOfKind ``Lean.Parser.Term.match do continue
+    for alts in ti.stx.getArgs do
+      unless alts.isOfKind ``Lean.Parser.Term.matchAlts do continue
+      for alt in alts[0].getArgs do
+        for pats in alt[1].getSepArgs do
+          for pat in pats.getSepArgs do
+            if let some r := pat.getRange? (canonicalOnly := true) then ranges := ranges.push r
+  return ranges
+
+/-- Whether `lctx` has a local named by a prefix of `id`, as Lean's local resolution reads `n.f` as
+    the local `n` projected: such a local shadows every global `id` could mean. -/
+public def lctxShadows (lctx : LocalContext) (id : Name) : Bool :=
+  (List.range id.getNumParts).any fun i =>
+    (lctx.findFromUserName? ((id.components.take (i + 1)).foldl Name.append .anonymous)).isSome
+
+/-- Every identifier some macro expansion's output names under a local that shadows it: what an
+    unhygienic template's identifier needs to know, since it resolves where the template is USED. -/
+public def expansionShadowed (trees : Array Elab.InfoTree) : NameSet :=
+  trees.foldl (init := ∅) fun acc t => t.foldInfo (init := acc) fun _ info acc => match info with
+    | .ofMacroExpansionInfo m => (identsIn m.output).foldl (init := acc) fun acc i =>
+        if lctxShadows m.lctx i.getId then acc.insert i.getId else acc
+    | _ => acc
+
 end LeanRefactor.Elaborate

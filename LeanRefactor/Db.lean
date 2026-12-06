@@ -132,8 +132,8 @@ public def withIndexLock (r : Repo) (act : IO α) : IO α := do
 public def groupSep : String := "\x1d"
 
 /-- The groups a `syntax-rows` child prints, in order: `syntax_node_in`, `decl_stmt_in`, `src_ref`,
-    `open_ns`, `use_attr`. -/
-public def childGroupCount : Nat := 5
+    `open_ns`, `use_attr`, `rn_scope`, `rn_site`. -/
+public def childGroupCount : Nat := 7
 
 /-- The records of each group a `syntax-rows` child printed.  A child that failed prints nothing,
     and that is an error, never `childGroupCount` empty groups: those read as a module with no rows. -/
@@ -171,7 +171,7 @@ public def cell (h : UInt64) : String :=
     `ensureSchema` reacts by deleting the database, and that is the point: a refresh re-extracts only
     the modules whose artefacts changed, so after a keying change the untouched modules would keep
     rows computed by the old algorithm and a grouping query would silently mix two generations. -/
-public def schemaVersion : String := "14"
+public def schemaVersion : String := "15"
 
 /-- The complete DDL (given below verbatim). -/
 public def schemaSql : String :=
@@ -244,6 +244,23 @@ create table use_attr (module text, name text, user text, attr text);
 create table src_ref (module text, name text, dst text);
 
 create table open_ns (module text, ns text, dst text);
+
+-- What `rename` reads instead of elaborating (`RenameRows`).  Byte offsets, as `syntax_node`.
+-- A scope per command context: namespace, `open`s and options, names as JSON component arrays.
+create table rn_scope (module text, id int, parent int, b0 int, b1 int, ns text, opens text, options text);
+
+-- A site per identifier (`what` = ident), local use (fvar) or match pattern (pattern): see `siteRows`.
+create table rn_site (
+  module text, b0 int, b1 int, what text, name text, recorded int,
+  resolved text, locals text, own text, shadowed int
+);
+
+-- Per module, project or not: `what` = const | alias | ns | token.  `last` is the last name component.
+create table rn_env (module text, what text, name text, last text, info text, prot int, scope text);
+
+-- A module outside the project (`rn_foreign`, with the key its rows were read under) and its direct imports.
+create table rn_foreign (module text primary key, olean_hash text);
+create table rn_closure (module text, dep text);
 
 -- Point lookups by constant name (`uses`, `rename`, `inspect`, `silentDependents`).
 create index i_use_name on use_site(name);
