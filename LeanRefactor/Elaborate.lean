@@ -43,13 +43,48 @@ private def lakeWorkspace (dir : System.FilePath := ".") : IO Lake.Workspace := 
   workspaceRef.modify (·.push (wsDir.toString, ws))
   return ws
 
+/-- Where the parent keeps what it prepared for its children (`withSetups`): the setups it ran
+    `lake setup-file` for, and the module of every path it resolved.  The variable hands that directory
+    to the children: set, even empty, it marks a child, which never runs lake. -/
+builtin_initialize preparedSetups : IO.Ref (Option System.FilePath) ← IO.mkRef none
+public def setupsVar : String := "LEAN_REFACTOR_SETUPS"
+
+/-- The environment a child is spawned with: this process's prepared directory, else the one it
+    was handed as a child itself. -/
+public def childEnv : IO (Array (String × Option String)) := do
+  let inherited := (← IO.getEnv setupsVar).getD ""
+  return #[(setupsVar, some ((← preparedSetups.get).map toString |>.getD inherited))]
+
+/-- The directory prepared for this process: its own (a parent in `withSetups`) or the one it was handed. -/
+private def preparedDir? : IO (Option System.FilePath) := do
+  let own ← preparedSetups.get
+  let handed := (← IO.getEnv setupsVar).bind fun d => if d.isEmpty then none else some (System.FilePath.mk d)
+  return own.orElse fun _ => handed
+
+private def preparedFile (dir : System.FilePath) (path : String) : System.FilePath :=
+  (dir / path).addExtension "setup.json"
+
+/-- The module `path` is a target of (empty: none builds it), as the parent resolved it. -/
+private def moduleFile (dir : System.FilePath) (path : String) : System.FilePath :=
+  (dir / path).addExtension "module"
+
 /-- The module a Lake target of the root package builds from the source file `path`, read from the
     package's configuration (`Package.findModuleBySrc?`: every `lean_lib` with its `srcDir`, roots and
     globs, and every `lean_exe` root), never from the spelling of the path.  `none`: no target builds it. -/
-public def targetModule? (path : String) : IO (Option Name) := do
+private def workspaceModule? (path : String) : IO (Option Name) := do
   let relative := if path.startsWith "./" then path.drop 2 else path
   let ws ← lakeWorkspace
   return ws.root.findModuleBySrc? ((← IO.currentDir) / relative.toString) |>.map (·.name)
+
+/-- `workspaceModule?`, or the answer the parent already prepared (`withSetups`): loading the workspace
+    runs `git` per dependency, so a child per file must not load it again. -/
+public def targetModule? (path : String) : IO (Option Name) := do
+  if let some dir ← preparedDir? then
+    let f := moduleFile dir path
+    if ← f.pathExists then
+      let m := (← IO.FS.readFile f).trimAscii.toString
+      return if m.isEmpty then none else some m.toName
+  workspaceModule? path
 
 /-- The source file, relative to the package at `dir`, of the module `name` that one of its Lake targets
     builds (a `lean_lib` module or a `lean_exe` root); `none`: no target builds `name`. -/
@@ -96,19 +131,6 @@ private def noBuild (paths : Array String) (mods : Array Name) : IO Unit := do
 private def failedFile (dir : System.FilePath) (path : String) : System.FilePath :=
   (dir / path).addExtension "setup.err"
 
-/-- Where the parent keeps the setups it ran `lake setup-file` for (`withSetups`), and the variable
-    that hands that directory to the children: set, even empty, it marks a child, which never runs lake. -/
-builtin_initialize preparedSetups : IO.Ref (Option System.FilePath) ← IO.mkRef none
-public def setupsVar : String := "LEAN_REFACTOR_SETUPS"
-
-/-- The environment a child is spawned with: this process's prepared directory, else the one it
-    was handed as a child itself. -/
-public def childEnv : IO (Array (String × Option String)) := do
-  let inherited := (← IO.getEnv setupsVar).getD ""
-  return #[(setupsVar, some ((← preparedSetups.get).map toString |>.getD inherited))]
-
-private def preparedFile (dir : System.FilePath) (path : String) : System.FilePath :=
-  (dir / path).addExtension "setup.json"
 
 /-- `lake setup-file path`, the setup Lake hands the editor for a file no target builds: its last
     line of output is the `ModuleSetup`, returned with that line.  It builds the imports that are
@@ -128,8 +150,7 @@ private def runSetupFile (path : String) (built : System.FilePath) : IO (ModuleS
     only) `runSetupFile`'s. -/
 private def lakeSetupFile (path : String) (built : System.FilePath) : IO ModuleSetup := do
   let env? ← IO.getEnv setupsVar
-  let dir? := (← preparedSetups.get).orElse fun _ => env?.bind fun d => if d.isEmpty then none else some ⟨d⟩
-  if let some dir := dir? then
+  if let some dir ← preparedDir? then
     if ← (preparedFile dir path).pathExists then return ← ModuleSetup.load (preparedFile dir path)
     if ← (failedFile dir path).pathExists then throw <| IO.userError (← IO.FS.readFile (failedFile dir path))
   if env?.isSome then
@@ -216,30 +237,39 @@ public def setupOf (path : String) (mainModule : Name) (refresh := false) : IO M
     import no lib builds) gets the reason in `failedFile`, which its child reports. -/
 public def withSetups {α : Type} (paths : Array String) (k : IO α) : IO α := do
   let outer ← preparedSetups.get
-  let missing ← paths.filterM fun p => do match ← moduleNameOf? p with
-    | .ok m => return !(← (setupFile m.toName).pathExists) && !(← match outer with
-        | some d => return (← (preparedFile d p).pathExists) || (← (failedFile d p).pathExists)
-        | none => pure false)
-    | .error _ => pure false
-  if missing.isEmpty then return ← k
   let dir ← match outer with | some d => pure d | none => IO.FS.createTempDir
   try
-    let fail (p : String) (e : IO.Error) : IO Unit := do
-      if let some parent := (failedFile dir p).parent then IO.FS.createDirAll parent
-      IO.FS.writeFile (failedFile dir p) (toString e)
-    let mut checked := #[]
-    let mut mods := #[]
-    for p in missing do
-      try mods := mods ++ (← importTargets p); checked := checked.push p
-      catch e => fail p e
-    noBuild checked mods
-    for p in checked do
-      let m := (← moduleNameOf? p).toOption.getD p
-      try
-        let line := (← runSetupFile p (setupFile m.toName)).2
-        if let some parent := (preparedFile dir p).parent then IO.FS.createDirAll parent
-        IO.FS.writeFile (preparedFile dir p) line
-      catch e => fail p e
+    -- The module of each path is resolved here once and handed to the children, because resolving it in
+    -- a child loads the Lake workspace, which runs `git` per dependency.  A path that does not resolve
+    -- gets no file: its own use (`moduleNameOf?` below, or its child) raises the error.
+    for p in paths do
+      match ← (workspaceModule? p).toBaseIO with
+      | .ok m =>
+        if let some parent := (moduleFile dir p).parent then IO.FS.createDirAll parent
+        IO.FS.writeFile (moduleFile dir p) ((m.map toString).getD "")
+      | .error _ => pure ()
+    let missing ← paths.filterM fun p => do match ← moduleNameOf? p with
+      | .ok m => return !(← (setupFile m.toName).pathExists) && !(← match outer with
+          | some d => return (← (preparedFile d p).pathExists) || (← (failedFile d p).pathExists)
+          | none => pure false)
+      | .error _ => pure false
+    unless missing.isEmpty do
+      let fail (p : String) (e : IO.Error) : IO Unit := do
+        if let some parent := (failedFile dir p).parent then IO.FS.createDirAll parent
+        IO.FS.writeFile (failedFile dir p) (toString e)
+      let mut checked := #[]
+      let mut mods := #[]
+      for p in missing do
+        try mods := mods ++ (← importTargets p); checked := checked.push p
+        catch e => fail p e
+      noBuild checked mods
+      for p in checked do
+        let m := (← moduleNameOf? p).toOption.getD p
+        try
+          let line := (← runSetupFile p (setupFile m.toName)).2
+          if let some parent := (preparedFile dir p).parent then IO.FS.createDirAll parent
+          IO.FS.writeFile (preparedFile dir p) line
+        catch e => fail p e
     if outer.isSome then return ← k
     preparedSetups.set (some dir)
     try k finally preparedSetups.set none
