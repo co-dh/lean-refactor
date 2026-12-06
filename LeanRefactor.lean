@@ -1684,7 +1684,7 @@ private def refreshedIndex? (strict := false) : IO (Option String) := do
   try
     -- Every package, not only this one: the query reads them all.  On stderr, so a query's own
     -- output stays parseable.
-    _ ← Db.withIndexLock repo (Index.freshen repo #[] strict builtIn IO.eprintln)
+    _ ← Index.freshen repo #[] strict builtIn IO.eprintln
     pure (some dbPath)
   catch e =>
     IO.eprintln s!"refactor index unavailable ({toString e}); falling back to per-file elaboration"
@@ -5680,9 +5680,12 @@ def main (args : List String) : IO UInt32 := do
   | ["index"] => return ← if ← staleSplitParts then pure 1 else Index.run false lakeArgs builtIn
   | ["index", "--full"] => return ← if ← staleSplitParts then pure 1 else Index.run true lakeArgs builtIn
   -- The child half of `Index.freshen` for a package other than the caller's (`.` is the root).
+  | "index-package" :: "--full" :: dbPath :: pkg :: packages =>
+      return ← if ← staleSplitParts then pure 1 else
+        Index.runPackage dbPath (if pkg == "." then none else some pkg) (packages.toArray.map System.FilePath.mk) true
   | "index-package" :: dbPath :: pkg :: packages =>
       return ← if ← staleSplitParts then pure 1 else
-        Index.runPackage dbPath (if pkg == "." then none else some pkg) (packages.toArray.map System.FilePath.mk)
+        Index.runPackage dbPath (if pkg == "." then none else some pkg) (packages.toArray.map System.FilePath.mk) false
   -- The child half of the index's syntax-tree pass: elaborate `path`, print its `syntax_node`
   -- records and then its `decl_stmt_in` records (cells joined by `fieldSep`, records by
   -- `recordSep`, the two groups by `groupSep`) on stdout, and exit.  Only the index driver calls

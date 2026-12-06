@@ -408,30 +408,67 @@ public def stopServer (dbPath : String) : IO Unit := do
     removeIfPresent (quackPath dbPath)
     removeIfPresent (dbPath ++ ".quack.err")
 
-/-- Spawn `$LEAN_REFACTOR_DUCKDB` (default `duckdb`) with `-no-agent` and `extraArgs`, running `sql`
-    from a per-process temp file so concurrent readers never collide. -/
-private def runDuckDb (dbPath : String) (extraArgs : Array String) (sql : String) : IO String := do
-  let tmp := s!"{dbPath}.{← IO.Process.getPID}.sql.tmp"
-  IO.FS.writeFile tmp sql
-  let out ← try
-    let bin ← duckdbBin
-    let args := #["-no-agent"] ++ extraArgs ++ #[dbPath, "-f", tmp]
-    let out ← IO.Process.output { cmd := bin, args }
-    if out.exitCode != 0 then
-      throw <| IO.userError s!"{bin} {" ".intercalate args.toList} failed (exit {out.exitCode}): {out.stderr}"
-    pure out
+private def isConnOrAuthErr (stderr : String) : Bool :=
+  hasSubstr stderr "Could not connect to server" ||
+  hasSubstr stderr "Connection refused" ||
+  hasSubstr stderr "Invalid token" ||
+  hasSubstr stderr "Unauthorized"
+
+private def runClient (dbPath : String) (info : ServerInfo) (extraArgs : Array String) (sql : String)
+    (retryTransient : Bool) : IO String := do
+  let bin ← duckdbBin
+  let pid ← IO.Process.getPID
+  let tmp := s!"{dbPath}.{pid}.sql.tmp"
+  let clientSql := s!"LOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
+  writeSecretFile tmp clientSql
+  try
+    let args := #["-no-agent"] ++ extraArgs ++ #["-f", tmp]
+    let rec go : Nat → IO String
+      | 0 => do
+        let out ← IO.Process.output { cmd := bin, args }
+        if out.exitCode == 0 then return out.stdout
+        throw <| IO.userError s!"{bin} {" ".intercalate args.toList} failed (exit {out.exitCode}): {out.stderr}"
+      | n + 1 => do
+        let out ← IO.Process.output { cmd := bin, args }
+        if out.exitCode == 0 then return out.stdout
+        if isTransientQuackErr out.stderr then
+          IO.sleep (UInt32.ofNat (50 * (5 - n) + (pid.toNat % 37)))
+          go n
+        else
+          throw <| IO.userError s!"{bin} {" ".intercalate args.toList} failed (exit {out.exitCode}): {out.stderr}"
+    go (if retryTransient then 4 else 0)
   finally
     removeIfPresent tmp
-  return out.stdout
 
-/-- Run `sql` against the database, creating the file if needed.
+private def getServerInfo (dbPath : String) : IO ServerInfo := do
+  if let some info := (← serverCache.get).get? dbPath then
+    return info
+  if let some info ← readServerInfo? dbPath then
+    serverCache.modify (·.insert dbPath info)
+    return info
+  ensureServer dbPath
+
+private def runQuack (dbPath : String) (extraArgs : Array String) (sql : String)
+    (retryTransient : Bool) : IO String := do
+  let info ← getServerInfo dbPath
+  try
+    runClient dbPath info extraArgs sql retryTransient
+  catch e =>
+    if isConnOrAuthErr (toString e) then
+      serverCache.modify (·.erase dbPath)
+      let fresh ← ensureServer dbPath
+      runClient dbPath fresh extraArgs sql retryTransient
+    else
+      throw e
+
+/-- Run `sql` against the database via its Quack server.
     Throws `IO.userError` carrying DuckDB's stderr on non-zero exit. -/
 public def exec (dbPath : String) (sql : String) : IO Unit := do
-  _ ← runDuckDb dbPath #[] sql
+  _ ← runQuack dbPath #[] sql false
 
-/-- Run `sql` read-only and return the rows DuckDB prints in `-json` mode (`Json.arr #[]` on empty). -/
+/-- Run `sql` via the Quack server and return the rows DuckDB prints in `-json` mode (`Json.arr #[]` on empty). -/
 public def query (dbPath : String) (sql : String) : IO Json := do
-  let stdout ← runDuckDb dbPath #["-readonly", "-json"] sql
+  let stdout ← runQuack dbPath #["-json"] sql true
   if stdout.trimAscii.isEmpty then
     return Json.arr #[]
   else
@@ -524,26 +561,27 @@ select o.module, o.dst, 'open', o.ns from open_ns o where o.module <> o.dst;
 /-- True when `dbPath` exists, has a `meta` table, and records `schemaVersion`.
     Returns `false` only when the file or `meta` table is missing; DuckDB errors propagate. -/
 public def schemaCurrent (dbPath : String) : IO Bool := do
-  unless ← System.FilePath.pathExists dbPath do return false
+  if !(← System.FilePath.pathExists dbPath) && (← readServerInfo? dbPath).isNone then
+    return false
   let hasMeta ← queryNat dbPath
-    "select count(*) as n from information_schema.tables where table_schema = 'main' and table_name = 'meta';" "n"
+    "select count(*) as n from information_schema.tables where table_catalog = 'r' and table_schema = 'main' and table_name = 'meta';" "n"
   if hasMeta == 0 then return false
   let .arr rows ← query dbPath "select value from meta where key = 'schema_version';" | return false
   return rows[0]?.bind (·.getObjValAs? String "value" |>.toOption) == some schemaVersion
 
 /-- Apply `schemaSql` when the database is new or its `meta.schema_version` differs from `schemaVersion`.
     Returns `true` when the schema was (re)created, `false` when the existing database was already current.
-    Recreating means: delete the database file and start over — this is a derived cache, never a source of truth. -/
+    Recreating means: stop any server, delete the database file, and start over. -/
 public def ensureSchema (dbPath : String) : IO Bool := do
-  let fresh ← if ← schemaCurrent dbPath then pure false else do
+  if ← schemaCurrent dbPath then
+    -- Transactional so concurrent readers never observe views mid-drop/recreate.
+    exec dbPath ("begin;\n" ++ viewSql ++ "\ncommit;")
+    return false
+  else
+    stopServer dbPath
     removeIfPresent dbPath
-    removeIfPresent (dbPath ++ ".wal")
-    exec dbPath schemaSql
-    exec dbPath s!"insert into meta (key, value) values ('schema_version', '{schemaVersion}');"
-    pure true
-  -- Unconditional: the views are code, and a changed definition has to reach an existing database.
-  exec dbPath viewSql
-  return fresh
+    exec dbPath ("begin;\n" ++ schemaSql ++ s!"\ninsert into meta (key, value) values ('schema_version', '{schemaVersion}');\n" ++ viewSql ++ "\ncommit;")
+    return true
 
 private def csvCell (s : String) : String :=
   if s == nullCell then "\\N"
@@ -552,15 +590,21 @@ private def csvCell (s : String) : String :=
 private def csvRecord (r : String) : String :=
   String.intercalate fieldSep ((r.splitOn fieldSep).map csvCell)
 
+public def writeCsvTmp (path : String) (records : Array String) : IO Unit :=
+  IO.FS.writeFile path (String.intercalate "\n" (records.map csvRecord).toList ++ "\n")
+
+public def copySql (table csvPath : String) : String :=
+  -- Literal `fieldSep` char: DuckDB single-quoted strings do not expand `\x1f`.
+  s!"copy {table} from '{escaped csvPath}' (format csv, header false, delim '{fieldSep}', quote '\"', escape '\"', nullstr '\\N', allow_quoted_nulls false, auto_detect false);\n"
+
 /-- Bulk-load `fieldSep`-separated `records` into `table` via DuckDB `COPY`.
     Empty strings stay `''`, so non-text columns must emit `nullCell` (never `""`) for SQL NULL. -/
 public def importRows (dbPath : String) (table : String) (records : Array String) : IO Unit := do
   unless records.isEmpty do
     let rowsTmp := s!"{dbPath}.{← IO.Process.getPID}.{table}.rows.tmp"
-    IO.FS.writeFile rowsTmp (String.intercalate "\n" (records.map csvRecord).toList ++ "\n")
+    writeCsvTmp rowsTmp records
     try
-      -- Literal `fieldSep` char: DuckDB single-quoted strings do not expand `\x1f`.
-      exec dbPath s!"copy {table} from '{escaped rowsTmp}' (format csv, header false, delim '{fieldSep}', quote '\"', escape '\"', nullstr '\\N', allow_quoted_nulls false, auto_detect false);"
+      exec dbPath (copySql table rowsTmp)
     finally
       removeIfPresent rowsTmp
 
