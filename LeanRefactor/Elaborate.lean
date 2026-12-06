@@ -16,27 +16,55 @@ public structure HeaderError where
   parsed : Bool
   messages : MessageLog
 
-public def moduleNameOfPath (path : String) : Except String String := do
+/-- The repository-relative spelling of a source path as a module name: right when the source dir is
+    the repository root, the only guess available for a file no Lake target builds. -/
+private def spellingOfPath (path : String) : Except String String := do
   unless path.endsWith ".lean" do throw s!"not a Lean source file: {path}"
   let relative := if path.startsWith "./" then path.drop 2 else path
   if relative.startsWith "/" then throw "source selector must be relative to the repository root"
   pure <| (relative.dropEnd 5).replace "/" "."
 
-builtin_initialize workspaceRef : IO.Ref (Option Lake.Workspace) ← IO.mkRef none
+builtin_initialize workspaceRef : IO.Ref (Array (String × Lake.Workspace)) ← IO.mkRef #[]
 
-/-- Lake's workspace of the current directory, loaded once, the way `lake` itself loads it. -/
-private def lakeWorkspace : IO Lake.Workspace := do
-  if let some ws ← workspaceRef.get then return ws
+/-- Lake's workspace of the package at `dir` (`.`: the current directory), loaded once per directory, the way
+    `lake` itself loads it. -/
+private def lakeWorkspace (dir : System.FilePath := ".") : IO Lake.Workspace := do
+  let cwd ← IO.currentDir
+  let wsDir := if dir == "." then cwd else cwd / dir
+  if let some (_, ws) := (← workspaceRef.get).find? (·.1 == wsDir.toString) then return ws
   let (elan?, lean?, lake?) ← Lake.findInstall?
   let (some lean, some lake) := (lean?, lake?)
     | throw <| IO.userError "loading the lake workspace: no Lean or Lake installation found (run under `lake env`)"
   let env ← match ← (Lake.Env.compute lake lean elan?).toBaseIO with
     | .ok env => pure env
     | .error e => throw <| IO.userError s!"loading the lake workspace: {e}"
-  let (ws?, log) ← (Lake.loadWorkspace { lakeEnv := env, wsDir := ← IO.currentDir }).captureLog
-  let some ws := ws? | throw <| IO.userError s!"loading the lake workspace of {← IO.currentDir}:\n{log}"
-  workspaceRef.set (some ws)
+  let (ws?, log) ← (Lake.loadWorkspace { lakeEnv := env, wsDir }).captureLog
+  let some ws := ws? | throw <| IO.userError s!"loading the lake workspace of {wsDir}:\n{log}"
+  workspaceRef.modify (·.push (wsDir.toString, ws))
   return ws
+
+/-- The module a Lake target of the root package builds from the source file `path`, read from the
+    package's configuration (`Package.findModuleBySrc?`: every `lean_lib` with its `srcDir`, roots and
+    globs, and every `lean_exe` root), never from the spelling of the path.  `none`: no target builds it. -/
+public def targetModule? (path : String) : IO (Option Name) := do
+  let relative := if path.startsWith "./" then path.drop 2 else path
+  let ws ← lakeWorkspace
+  return ws.root.findModuleBySrc? ((← IO.currentDir) / relative.toString) |>.map (·.name)
+
+/-- The source file, relative to the package at `dir`, of the module `name` that one of its Lake targets
+    builds (a `lean_lib` module or a `lean_exe` root); `none`: no target builds `name`. -/
+public def targetSource? (dir : System.FilePath) (name : Name) : IO (Option String) := do
+  return (← lakeWorkspace dir).root.findTargetModule? name |>.map (·.relLeanFile.toString)
+
+/-- The module of the source file `path`: its target's, else (no target builds it) the path's spelling. -/
+public def moduleNameOfPath (path : String) : IO String := do
+  match ← targetModule? path with
+  | some m => return m.toString
+  | none => IO.ofExcept (spellingOfPath path |>.mapError IO.userError)
+
+/-- `moduleNameOfPath` with its failure as a message, for the callers that report it and go on. -/
+public def moduleNameOf? (path : String) : IO (Except String String) :=
+  return (← (moduleNameOfPath path).toBaseIO).mapError toString
 
 /-- The imports of `is` that a lib of the workspace builds (`Workspace.findModule?`): the
     toolchain's, and a module outside every lib, are no lake target. -/
@@ -188,7 +216,7 @@ public def setupOf (path : String) (mainModule : Name) (refresh := false) : IO M
     import no lib builds) gets the reason in `failedFile`, which its child reports. -/
 public def withSetups {α : Type} (paths : Array String) (k : IO α) : IO α := do
   let outer ← preparedSetups.get
-  let missing ← paths.filterM fun p => match moduleNameOfPath p with
+  let missing ← paths.filterM fun p => do match ← moduleNameOf? p with
     | .ok m => return !(← (setupFile m.toName).pathExists) && !(← match outer with
         | some d => return (← (preparedFile d p).pathExists) || (← (failedFile d p).pathExists)
         | none => pure false)
@@ -206,7 +234,7 @@ public def withSetups {α : Type} (paths : Array String) (k : IO α) : IO α := 
       catch e => fail p e
     noBuild checked mods
     for p in checked do
-      let m := (moduleNameOfPath p).toOption.getD p
+      let m := (← moduleNameOf? p).toOption.getD p
       try
         let line := (← runSetupFile p (setupFile m.toName)).2
         if let some parent := (preparedFile dir p).parent then IO.FS.createDirAll parent

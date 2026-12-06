@@ -615,7 +615,7 @@ private def capPath : IO String := do
     wrote at the module's last build, because a dependency package's libraries (a nested package's
     `require`) live in THAT package's `.lake`, which no listing of this one's finds. -/
 private def leanArgs (path : String) : IO (Array String) := do
-  let mainModule := (← IO.ofExcept (moduleNameOfPath path)).toName
+  let mainModule := (← moduleNameOfPath path).toName
   let setup ← Elaborate.setupOf path mainModule
   let flags := setup.dynlibs.map (s!"--load-dynlib={·}") ++ setup.plugins.map (s!"--plugin={·.path}")
   pure (#["lake", "env", "lean"] ++ flags ++ #[path])
@@ -714,7 +714,7 @@ private def claimElaboration (path : String) : IO Unit := do
     elaboration rather than a bare parse. -/
 private def elaborateFile (path : String) : IO (String × FileMap × Array Syntax × Environment) := do
   claimElaboration path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   let source ← IO.FS.readFile path
   let (ctx, _, frontend) ← match ← Elaborate.frontendOf path source (parseName moduleName) with
     | .ok result => pure result
@@ -735,7 +735,7 @@ private def fileElaboratesCleanly (path source : String) : IO Bool := do
     for m in log.toList.filter (·.severity == .error) do IO.eprintln s!"{path}: {what}: {← m.toString}"
     return false
   if messages.hasErrors then return ← report "header does not parse" messages
-  let moduleName := match moduleNameOfPath path with | .ok n => n | .error _ => path
+  let moduleName := (← moduleNameOf? path).toOption.getD path
   let (env, messages, _) ← Elaborate.headerEnv path header messages ctx (parseName moduleName)
   if messages.hasErrors then return ← report "imports do not load" messages
   let errors ← elaborationErrors env path source
@@ -1409,7 +1409,9 @@ private def scanFileFor (path moduleName : String) (renames : Array (Name × Nam
   if (← IO.getEnv "LEAN_REFACTOR_FORCE_ELAB").isSome || (← elaborateSites.get) then return ← scanFile path moduleName
   let source ← IO.FS.readFile path
   unless ← System.FilePath.pathExists (ileanPath moduleName) do
-    IO.eprintln s!"{path}: no {ileanPath moduleName}: {moduleName} did not build, so the index has no rows for it; fix its errors, build it, run `lean-refactor index`"
+    let why := if (← Elaborate.targetModule? path).isNone then s!"no `lean_lib` or `lean_exe` of the package builds {path}, so no build can check an edit to it; add it to a target"
+      else s!"{moduleName} did not build, so the index has no rows for it; fix its errors, build it (`lake build {moduleName}`), run `lean-refactor index`"
+    IO.eprintln s!"{path}: no {ileanPath moduleName}: {why}"
     return .error 1
   let ilean := (← Ilean.load (ileanPath moduleName)).references
   match ← SiteIndex.load (← Db.locate).db path moduleName source ilean renames with
@@ -1620,12 +1622,12 @@ private def renameReferences (path moduleName : String) (renames : Array Rename)
 
     So a restore deletes the WHOLE set, never a subset: an `.olean` in `module` format whose parts
     are gone fails to load just as surely, with `missing data file for module X`. -/
-private def buildArtefacts (path : String) : Array String :=
-  match moduleNameOfPath path with
-  | .error _ => #[]
+private def buildArtefacts (path : String) : IO (Array String) := do
+  match ← moduleNameOf? path with
+  | .error _ => pure #[]
   | .ok moduleName =>
     let base := Db.buildDir ++ "/" ++ moduleName.replace "." "/"
-    #[".olean", ".olean.hash", ".olean.server", ".olean.private", ".ilean", ".trace"].map (base ++ ·)
+    pure (#[".olean", ".olean.hash", ".olean.server", ".olean.private", ".ilean", ".trace"].map (base ++ ·))
 
 /-- Delete the artefacts of every path the failed build actually compiled AS A MODULE, and only
     those: the split parts are the evidence, and a module the build never reached still has the
@@ -1634,7 +1636,7 @@ private def buildArtefacts (path : String) : Array String :=
     whole batch's artefacts costs a whole-repository rebuild before the next attempt can run. -/
 private def dropBuildArtefacts (paths : Array String) : IO Unit := do
   for path in paths do
-    let artefacts := buildArtefacts path
+    let artefacts := ← buildArtefacts path
     let split ← artefacts.filterM fun artefact => do
       pure ((artefact.endsWith ".olean.server" || artefact.endsWith ".olean.private") &&
         (← System.FilePath.pathExists (System.FilePath.mk artefact)))
@@ -1705,7 +1707,7 @@ private def spawnSelfStreaming (args : Array String) : IO IO.Process.Output := d
 private def buildChanged (before : Array (String × String)) : IO UInt32 := do
   let changed ← before.filterM fun (p, s) => return (← IO.FS.readFile p) != s
   let mods ← changed.filterMapM fun (p, _) => do
-    let .ok m := moduleNameOfPath p | return none
+    let .ok m := ← moduleNameOf? p | return none
     return if (← Elaborate.setupOf p m.toName).package?.isSome then some m else none
   if mods.isEmpty then return 0
   let args := #["lake", "build"] ++ mods
@@ -1771,7 +1773,7 @@ private def builtIn (dir : System.FilePath) (moduleName path : String) : IO Bool
   catch _ => return false
 
 private def builtFromSource (path : String) : IO Bool := do
-  let .ok moduleName := moduleNameOfPath path | return false
+  let .ok moduleName := ← moduleNameOf? path | return false
   builtIn "." moduleName path
 
 /-- Refresh the target repository's index and return its database path.  Any failure — no build
@@ -1834,7 +1836,7 @@ private def indexedFiles (dbPath pattern : String) (declNames : Array String) : 
   let mut byText := #[]
   let mut unrowed : Array (String × String) := #[]
   for path in matched do
-    let covered ← match moduleNameOfPath path with
+    let covered ← match ← moduleNameOf? path with
       | .ok m => pure (if sources.contains m && (← builtFromSource path) then some m else none)
       | .error _ => pure none
     match covered with
@@ -2120,7 +2122,7 @@ private def moveDecls (pairs : Array (String × String)) (apply : Bool) : IO UIn
   let mut named : Array (String × String) := #[]
   for (m, d) in pairs do
     let m' ← if m.endsWith ".lean" then
-        match moduleNameOfPath m with
+        match ← moduleNameOf? m with
         | .ok n => pure n
         | .error e => IO.eprintln s!"destination `{m}`: {e}"; return 2
       else pure m
@@ -2136,7 +2138,7 @@ private def moveDecls (pairs : Array (String × String)) (apply : Bool) : IO UIn
   let #[sourcePath] := sources
     | IO.eprintln s!"the declarations come from {sources.size} files {sources}; one run splits one source"
       return 2
-  let some sourceModule ← okOr "" (moduleNameOfPath sourcePath) | return 2
+  let some sourceModule ← okOr "" (← moduleNameOf? sourcePath) | return 2
   initSearchPath (← findSysroot) (← targetSearchPath)
   let (source, fileMap, commands, env) ← elaborateFile sourcePath
   let some cuts ← okOr s!"{sourcePath}: " (cutsFor source fileMap env commands (pairs.map (parseName ·.2))) | return 1
@@ -2462,7 +2464,7 @@ private def modularizeEdits (path source : String) (nodes : Array SyntaxRows.Nod
 private def modularize (path : String) (apply : Bool) : IO UInt32 := do
   let some dbPath ← refreshedIndex? | return 1
   let source ← IO.FS.readFile path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   -- The tree the index holds is as new as the `.olean` it was built with, and the staleness guard
   -- is `builtFromSource`: a source edited since the last build is elaborated
   -- in this process instead of being marked at positions that have moved.
@@ -2637,7 +2639,7 @@ private def dropStagedFiles (staged : Array String) : IO Unit := do
 /-- Analyse one file for a whole BATCH of renames and write the renamed text to `stagePath`, never to
     `path`.  Exit 3 means the file names none of the declarations, which is not an error. -/
 private def renameDeclStage (path stagePath : String) (renames : Array Rename) : IO UInt32 := do
-  let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
+  let some moduleName ← okOr "" (← moduleNameOf? path) | return 2
   match ← scanFileFor path moduleName (renames.map namePair) with
   | .error code => return code
   | .ok scan =>
@@ -2819,7 +2821,7 @@ private def namesOld (c : Elab.CommandContextInfo) (old : Name) (id : Name) : Bo
 /-- Stage one file of a collapse.  Exit 3 means the file names `declName` nowhere. -/
 private def collapseStage (path stagePath declName replacement : String) (dropCallArg? : Option Nat) :
     IO UInt32 := do
-  let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
+  let some moduleName ← okOr "" (← moduleNameOf? path) | return 2
   let scan ← match ← scanFileFor path moduleName #[(parseName declName, parseName replacement)] with
     | .ok scan => pure scan | .error code => return code
   let some (uses, failures) ← okOr s!"{path}: "
@@ -2895,7 +2897,7 @@ private def modularizeGlob (pattern : String) (apply : Bool) : IO UInt32 := do
   let mut unbuilt := #[]
   let mut blockers : Array (String × String × String × Bool) := #[]
   for path in ← selectedFiles pattern do
-    let moduleName ← IO.ofExcept (moduleNameOfPath path)
+    let moduleName ← moduleNameOfPath path
     -- A module the index has never seen was never built, so nothing is known about what names it
     -- from outside and converting it would mark nothing `public`.  It is left alone instead: a
     -- module may not import a plain module, but a plain module may import a module, so a file
@@ -3197,7 +3199,7 @@ private def notateStage (path declName form stagePath : String) : IO UInt32 := d
     | .ok pieces => pure pieces
     | .error message => IO.eprintln s!"form `{form}`: {message}"; return 2
   claimElaboration path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   let source ← IO.FS.readFile path
   initSearchPath (← findSysroot) (← targetSearchPath)
   let (inputCtx, _, frontend) ← match ← Elaborate.frontendOf path source (parseName moduleName) with
@@ -3521,7 +3523,7 @@ private def writeStage (path source stagePath : String) (kept : Array Edit)
 
 private def unwrapStage (path declName stagePath : String) : IO UInt32 := do
   claimElaboration path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   let source ← IO.FS.readFile path
   initSearchPath (← findSysroot) (← targetSearchPath)
   let (inputCtx, importEnv, frontend) ← match ← Elaborate.frontendOf path source (parseName moduleName)
@@ -3782,7 +3784,7 @@ private def conversionEdits (env : Environment) (path source : String) (fileMap 
 
 private def coerceStage (path stagePath : String) (cs : Array Coercion) : IO UInt32 := do
   claimElaboration path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   let source ← IO.FS.readFile path
   initSearchPath (← findSysroot) (← targetSearchPath)
   let (inputCtx, importEnv, frontend) ← match ← Elaborate.frontendOf path source (parseName moduleName)
@@ -3825,7 +3827,7 @@ private def coerceGlob (stage pattern : String) (args : Array String) (apply : B
   if ← staleSplitParts then return 1
   let files ← selectedFiles pattern
   if files.isEmpty then return 1
-  let mods ← files.mapM fun p => IO.ofExcept (moduleNameOfPath p)
+  let mods ← files.mapM fun p => moduleNameOfPath p
   let mut imports : Array (Array Nat) := #[]
   -- Each file's imports that lake builds (the toolchain's ship prebuilt and are no lake target).
   let mut built : Array (Array Name) := #[]
@@ -4103,7 +4105,7 @@ private def retypePlan (path text src dst : String) (fileMap : FileMap) (env : E
     `conv? = some g` write `(g x)` where a retyped `x` is used as an `A`. -/
 private def retypeStage (path stagePath src dst : String) (conv? : Option String) : IO UInt32 := do
   claimElaboration path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   let source ← IO.FS.readFile path
   initSearchPath (← findSysroot) (← targetSearchPath)
   let cs : Array Coercion := #[{ src, dst, conv := "" }, { src := dst, dst := src, conv := conv?.getD "" }]
@@ -4239,7 +4241,7 @@ private def withRedundancy (cs : Array Coercion) (env : Environment) (opts : Opt
 
 private def uncoerceStage (path stagePath : String) (cs : Array Coercion) : IO UInt32 := do
   claimElaboration path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   let source ← IO.FS.readFile path
   initSearchPath (← findSysroot) (← targetSearchPath)
   let (inputCtx, importEnv, frontend) ← match ← Elaborate.frontendOf path source (parseName moduleName)
@@ -4429,7 +4431,7 @@ private def explicitBinders (info : ConstantInfo) : Array (Name × Expr × Nat) 
     `{"name": n, "default": b}`, `b` when the binder is an `optParam` or `autoParam`. -/
 private def insertArgBinder (path declName : String) (n : Nat) : IO UInt32 := do
   claimElaboration path
-  let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
+  let some moduleName ← okOr "" (← moduleNameOf? path) | return 2
   initSearchPath (← findSysroot) (← targetSearchPath)
   let decl := parseName declName
   let env ← match ← Elaborate.frontendOf path (← IO.FS.readFile path) (parseName moduleName)
@@ -4472,7 +4474,7 @@ open Meta in
 private partial def insertArgStage (path stagePath declName : String) (n full : Nat) (term : String)
     (defaulted? : Option Name) (done? : Option (Array (Nat × Nat))) : IO UInt32 := do
   claimElaboration path
-  let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
+  let some moduleName ← okOr "" (← moduleNameOf? path) | return 2
   -- A later pass over the declaring file reads the staged text; `done` is what earlier passes wrote.
   let done := done?.getD #[]
   let source ← IO.FS.readFile (if done?.isSome then stagePath else path)
@@ -4883,7 +4885,7 @@ private def renameModules (renames : Array (String × String)) (apply : Bool) : 
   -- make every later command refuse to run.  The old paths after a move, the new ones after a restore.
   let dropArtefactsOf (paths : Array String) : IO Unit := do
     for path in paths do
-      for artefact in buildArtefacts path do
+      for artefact in ← buildArtefacts path do
         if ← System.FilePath.pathExists artefact then IO.FS.removeFile artefact
   -- Moves are undone before the importers are rewritten back: a moved module can be an importer.
   let restore (created : Array System.FilePath) : IO Unit := do
@@ -4969,11 +4971,11 @@ private def renameAll (selector? : Option String) (renames : Array Rename)
   -- A file rename IS a module rename: the module name and the path are two spellings of one thing,
   -- so both sides are put in the spelling `renameModules` works in, and the batch is one group.
   | .file _ | .module _ =>
-      let asModule (name : String) : Except String String :=
-        if name.endsWith ".lean" then moduleNameOfPath name else .ok name
+      let asModule (name : String) : IO (Except String String) :=
+        if name.endsWith ".lean" then moduleNameOf? name else pure (.ok name)
       let mut pairs := #[]
       for r in renames do
-        match asModule r.declName, asModule r.replacement with
+        match ← asModule r.declName, ← asModule r.replacement with
         | .ok oldModule, .ok newModule => pairs := pairs.push (oldModule, newModule)
         | .error message, _ | _, .error message => IO.eprintln message; return 2
       renameModules pairs apply
@@ -4981,7 +4983,7 @@ private def renameAll (selector? : Option String) (renames : Array Rename)
 private def refactorSuggestedWarnings (selector : WarningSelector) (apply : Bool)
     (tryRemoval := false) (includeVariables := true) : IO UInt32 := do
   claimElaboration selector.path
-  let some moduleName ← okOr "" (moduleNameOfPath selector.path) | return 2
+  let some moduleName ← okOr "" (← moduleNameOf? selector.path) | return 2
   let source ← IO.FS.readFile selector.path
   initSearchPath (← findSysroot) (← targetSearchPath)
   let (inputCtx, env, frontend) ←
@@ -5362,7 +5364,7 @@ private def renameBinder (path declName old new : String) (class? : Option Strin
     IO UInt32 := do
   initSearchPath (← findSysroot) (← targetSearchPath)
   claimElaboration path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   let source ← IO.FS.readFile path
   let (ctx, importEnv, frontend) ← match ← Elaborate.frontendOf path source (parseName moduleName) with
     | .ok result => pure result
@@ -5412,7 +5414,7 @@ private def renameObjectsStage (path stagePath : String) (class? letters? : Opti
     IO UInt32 := do
   initSearchPath (← findSysroot) (← targetSearchPath)
   claimElaboration path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   let source ← IO.FS.readFile path
   let (ctx, importEnv, frontend) ←
     match ← Elaborate.frontendOf path source (parseName moduleName) with
@@ -5545,7 +5547,7 @@ private def foldAbbrevEdits (d : Name) (inst? : Option String) (source : String)
 private def foldAbbrevStage (path stagePath declName : String) (inst? : Option String) : IO UInt32 := do
   initSearchPath (← findSysroot) (← targetSearchPath)
   claimElaboration path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   let source ← IO.FS.readFile path
   let (ctx, importEnv, frontend) ←
     match ← Elaborate.frontendOf path source (parseName moduleName) with
@@ -5578,7 +5580,7 @@ private def renameVarStage (path stagePath old new : String) (class? : Option St
     IO UInt32 := do
   initSearchPath (← findSysroot) (← targetSearchPath)
   claimElaboration path
-  let moduleName ← IO.ofExcept (moduleNameOfPath path)
+  let moduleName ← moduleNameOfPath path
   let source ← IO.FS.readFile path
   let (ctx, importEnv, frontend) ←
     match ← Elaborate.frontendOf path source (parseName moduleName) with
@@ -5607,7 +5609,7 @@ private def renameVarStage (path stagePath old new : String) (class? : Option St
 /-- The staging child of `open-qualify`: one file's `open`/`export` namespace tokens, each written as
     the namespaces it opens (`openQualifyEdits`). -/
 private def openQualifyStage (path stagePath : String) : IO UInt32 := do
-  let .ok scan ← scanFile path (← IO.ofExcept (moduleNameOfPath path)) | return 1
+  let .ok scan ← scanFile path (← moduleNameOfPath path) | return 1
   match openQualifyEdits scan with
   | .error e => IO.println s!"{path}: {e}"; return 1
   | .ok edits =>
@@ -5725,7 +5727,7 @@ private def usage : String := String.intercalate "\n" [
     fan-out over many files stays inside `claimElaboration`'s bound instead of piling up
     environments the way an in-process loop would. -/
 private def inspectOneFile (declModule declName path : String) : IO UInt32 := do
-  let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
+  let some moduleName ← okOr "" (← moduleNameOf? path) | return 2
   claimElaboration path
   let source ← IO.FS.readFile path
   initSearchPath (← findSysroot) (← targetSearchPath)
@@ -5756,7 +5758,7 @@ private def inspectOneFile (declModule declName path : String) : IO UInt32 := do
     to the default (no `--in`) file set. -/
 private def inspectReport (selector? : Option String) (declName : String) : IO UInt32 := do
   let .ok declaringSource ← fileOf selector? declName | return 2
-  let some moduleName ← okOr "" (moduleNameOfPath declaringSource) | return 2
+  let some moduleName ← okOr "" (← moduleNameOf? declaringSource) | return 2
   let dbPath? ← refreshedIndex? (strict := true)
   let declModule ← match dbPath? with
     | some dbPath => pure <| match (← Query.declaringModules dbPath declName)[0]? with
@@ -5874,7 +5876,7 @@ def main (args : List String) : IO UInt32 := do
   -- `recordSep`, the two groups by `groupSep`) on stdout, and exit.  Only the index driver calls
   -- this; a human running it gets the same records.
   | "syntax-rows" :: path :: rest =>
-      let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
+      let some moduleName ← okOr "" (← moduleNameOf? path) | return 2
       -- `--runs`: this child again, elaborating the runs too; one elaboration per process.
       let some rows ← SyntaxRows.ofFile path (toString moduleName) (rest != ["--runs"]) | do
         let child ← spawnSelf #["syntax-rows", path, "--runs"]
@@ -5886,7 +5888,7 @@ def main (args : List String) : IO UInt32 := do
       return 0
   -- The oracle of `scripts/test-rename-rows.sh`; not in the usage.
   | ["check-rename-rows", path] =>
-      let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
+      let some moduleName ← okOr "" (← moduleNameOf? path) | return 2
       return ← SyntaxRows.checkRenameRows (← Db.locate).db path (toString moduleName)
   | ["uses", declName] => return ← usesReport declName
   | ["inspect", declName] => return ← inspectReport selector? declName
@@ -5930,7 +5932,7 @@ def main (args : List String) : IO UInt32 := do
   -- parent is orchestrating, and running one by hand stages an edit nothing then applies.
   | ["inspect-file", path, declModule, declName] => return ← inspectOneFile declModule declName path
   | "rename-file" :: path :: rest =>
-      let some moduleName ← okOr "" (moduleNameOfPath path) | return 2
+      let some moduleName ← okOr "" (← moduleNameOf? path) | return 2
       match parseRenames rest with
       | .error message => IO.eprintln message; return 2
       | .ok renames => return ← renameReferences path moduleName renames apply inPattern?
@@ -6104,7 +6106,7 @@ def main (args : List String) : IO UInt32 := do
         pure ("parameter", declName, some binderName, index.toNat?)
     | _ => IO.eprintln usage; return 2
   let .ok sourcePath ← fileOf selector? declName | return 2
-  let some moduleName ← okOr "" (moduleNameOfPath sourcePath) | return 2
+  let some moduleName ← okOr "" (← moduleNameOf? sourcePath) | return 2
   -- The declaring module, from the index.  Falling back to the edited file's own module is right
   -- for the common case — a call site in the file that declares it — and where it is wrong the
   -- `sitesNamed` fallbacks below match by name alone and still find the sites.

@@ -202,6 +202,10 @@ private def withSources (dir : System.FilePath) (scanned : Array Module) : IO (A
   let mut kept := #[]
   for m in scanned do
     if ← (dir / m.source).pathExists then kept := kept.push m
+    -- the derived path is right only for a `srcDir` at the root: ask the package's targets (`lean_lib` with
+    -- its `srcDir`, `lean_exe` roots) before calling the artefact source-less
+    else if let some src ← Elaborate.targetSource? dir m.srcName then
+      if ← (dir / src).pathExists then kept := kept.push { m with source := src }
   return (kept, scanned.size - kept.size)
 
 /-- Package `me`'s build directory, under its root `dir`, against the rows the database stores for
