@@ -568,7 +568,7 @@ public def ensureServer (dbPath : String) : IO ServerInfo := do
         let srv := match old? with
           | some i => s!"the Quack server in {quackPath dbPath} (port {i.port}, pid {i.pid}) does not answer this process"
           | none => s!"{quackPath dbPath} is missing"
-        throw <| IO.userError s!"{dbPath} is locked by another process and {srv}; a process in another network namespace (the Claude Code Bash sandbox) cannot reach a server started outside it, so run this command outside the sandbox ({formatDuckStderr errText})"
+        throw <| IO.userError s!"{dbPath} is locked by another process and {srv}; a process in another network namespace (the Claude Code Bash sandbox) cannot reach a server started outside it, so run this command outside the sandbox: alone, by its full path, with no `cd`, `;`, `&&`, pipe or redirect, so `sandbox.excludedCommands` matches it ({formatDuckStderr errText})"
       if existed && derr?.any (classifyDuckError .openDb) then
         removeDbFiles dbPath
         removeIfPresent (quackPath dbPath)
