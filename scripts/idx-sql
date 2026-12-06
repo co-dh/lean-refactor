@@ -6,16 +6,19 @@ duckdb="${LEAN_REFACTOR_DUCKDB:-duckdb}"
 db=.lake/build/refactor-index.duckdb
 custom_db=0
 fmt="-json"
+refresh=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) fmt="-noheader -list"; shift ;;
+    # a hook reads the rows as last indexed: the strict refresh fails while an edited module is unbuilt
+    --no-refresh) refresh=0; shift ;;
     --db) [ $# -ge 2 ] || { echo "idx-sql: --db needs a path" >&2; exit 2; }; db=$2; custom_db=1; shift 2 ;;
     -*) echo "idx-sql: unknown option '$1'" >&2; exit 2 ;;
     *) break ;;
   esac
 done
-[ $# -eq 1 ] || { echo "usage: idx-sql [--list] [--db <path>] <sql>" >&2; exit 2; }
+[ $# -eq 1 ] || { echo "usage: idx-sql [--list] [--no-refresh] [--db <path>] <sql>" >&2; exit 2; }
 sql=$1
 
 umask 077
@@ -52,7 +55,7 @@ is_repo_db() {
   [ "$(readlink -m "$db")" = "$(readlink -m .lake/build/refactor-index.duckdb)" ]
 }
 
-if is_repo_db; then
+if [ "$refresh" -eq 1 ] && is_repo_db; then
   db=$("$root/scripts/lean-refactor" freshen)
 fi
 
