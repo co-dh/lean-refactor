@@ -280,32 +280,15 @@ private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
     | _, _ => return none
   | _ => return none
 
-/-- Bound concurrent DuckDB CLI clients to 4 per database: each CLI spawns ~120 threads on startup,
-    so 20 simultaneous readers would otherwise exhaust container `pids.max` (2048). -/
-private def withClientSlot (dbPath : String) (act : IO α) : IO α := do
-  let nSlots : Nat := 4
-  let start := (← IO.Process.getPID).toNat % nSlots
-  let openSlot (i : Nat) : IO IO.FS.Handle := do
-    let p : System.FilePath := s!"{dbPath}.client.{i}"
-    let _ ← IO.FS.Handle.mk p .append
-    IO.FS.Handle.mk p .readWrite
-  for k in [0:nSlots] do
-    let h ← openSlot ((start + k) % nSlots)
-    if ← h.tryLock then
-      return ← try act finally h.unlock
-  let h ← openSlot start
-  h.lock
-  try act finally h.unlock
-
 private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String) :
     IO (UInt32 × String × String × String) := do
   let bin ← duckdbBin
   let tmp := s!"{dbPath}.{← IO.Process.getPID}.qq.sql.tmp"
-  let qsql := s!"LOAD httpfs;\nLOAD quack;\nFROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');\n"
+  let qsql := s!"SET threads = 1;\nSET async_threads = 1;\nLOAD httpfs;\nLOAD quack;\nFROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');\n"
   writeSecretFile tmp qsql
   try
     let args := #["-no-agent", "-json", "-f", tmp]
-    let out ← withClientSlot dbPath (IO.Process.output { cmd := bin, args })
+    let out ← IO.Process.output { cmd := bin, args }
     return (out.exitCode, out.stdout, out.stderr, s!"{bin} {" ".intercalate args.toList}")
   finally
     removeIfPresent tmp
@@ -424,8 +407,6 @@ public def stopServer (dbPath : String) : IO Unit := do
         killPid info.pid
     removeIfPresent (quackPath dbPath)
     removeIfPresent (dbPath ++ ".quack.err")
-    for k in [0:4] do
-      removeIfPresent s!"{dbPath}.client.{k}"
 
 private def isConnOrAuthErr (stderr : String) : Bool :=
   hasSubstr stderr "Could not connect to server" ||
@@ -438,17 +419,17 @@ private def runClient (dbPath : String) (info : ServerInfo) (extraArgs : Array S
   let bin ← duckdbBin
   let pid ← IO.Process.getPID
   let tmp := s!"{dbPath}.{pid}.sql.tmp"
-  let clientSql := s!"LOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
+  let clientSql := s!"SET threads = 1;\nSET async_threads = 1;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n{sql}\n"
   writeSecretFile tmp clientSql
   try
     let args := #["-no-agent"] ++ extraArgs ++ #["-f", tmp]
     let rec go : Nat → IO String
       | 0 => do
-        let out ← withClientSlot dbPath (IO.Process.output { cmd := bin, args })
+        let out ← IO.Process.output { cmd := bin, args }
         if out.exitCode == 0 then return out.stdout
         throw <| IO.userError s!"{bin} {" ".intercalate args.toList} failed (exit {out.exitCode}): {out.stderr}"
       | n + 1 => do
-        let out ← withClientSlot dbPath (IO.Process.output { cmd := bin, args })
+        let out ← IO.Process.output { cmd := bin, args }
         if out.exitCode == 0 then return out.stdout
         if isTransientQuackErr out.stderr then
           IO.sleep (UInt32.ofNat (50 * (5 - n) + (pid.toNat % 37)))
