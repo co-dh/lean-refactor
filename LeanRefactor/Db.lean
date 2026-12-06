@@ -225,8 +225,44 @@ private def duckdbBin : IO String :=
 private def hasSubstr (s sub : String) : Bool :=
   (s.splitOn sub).length > 1
 
-private def isTransientQuackErr (stderr : String) : Bool :=
-  hasSubstr stderr "Resource temporarily unavailable" || hasSubstr stderr "Server returned nothing"
+private inductive DuckErrKind | transient | connOrAuth | openDb | metaUnreadable
+  deriving BEq
+
+/-- DuckDB stderr substrings observed on DuckDB v2.0.1 (Cyanoptera) 8d78114e90 (stderr is DuckDB's
+    only error channel). -/
+private def duckdbStderrPatterns : List (DuckErrKind × String) := [
+  (.transient,      "Resource temporarily unavailable"),
+  (.transient,      "Server returned nothing"),
+  (.connOrAuth,     "Could not connect to server"),
+  (.connOrAuth,     "Connection refused"),
+  (.connOrAuth,     "Authentication failed"),
+  (.connOrAuth,     "Invalid token"),
+  (.connOrAuth,     "Unauthorized"),
+  (.openDb,         "not a valid DuckDB database file"),
+  (.openDb,         "Could not read enough bytes from file"),
+  (.openDb,         "Corrupt database file"),
+  (.openDb,         "Data Corruption Error"),
+  (.openDb,         "Trying to read a database file with storage version number"),
+  (.openDb,         "Invalid storage version"),
+  (.openDb,         "sqlite_scanner"),
+  (.metaUnreadable, "Binder Error"),
+  (.metaUnreadable, "Catalog Error"),
+  (.metaUnreadable, "Conversion Error"),
+  (.metaUnreadable, "Corrupt database file"),
+  (.metaUnreadable, "Data Corruption Error"),
+  (.metaUnreadable, "Could not read enough bytes from file")
+]
+
+private def hasDuckErr (kind : DuckErrKind) (stderr : String) : Bool :=
+  duckdbStderrPatterns.any fun (k, sub) => k == kind && hasSubstr stderr sub
+
+private def isTransientQuackErr (stderr : String) : Bool := hasDuckErr .transient stderr
+private def isConnOrAuthErr     (stderr : String) : Bool := hasDuckErr .connOrAuth stderr
+private def isOpenDbErr         (stderr : String) : Bool := hasDuckErr .openDb stderr
+private def isMetaUnreadableErr (stderr : String) : Bool := hasDuckErr .metaUnreadable stderr
+
+private def oneLine (s : String) : String :=
+  String.intercalate " " ((s.splitOn "\n").map (·.trimAscii.toString) |>.filter (!·.isEmpty))
 
 /-- Atomically write `content` to `path` with mode 0600 so tokens stay private to the owner. -/
 private def writeSecretFile (path content : String) : IO Unit := do
@@ -328,6 +364,72 @@ private def readIfPresent (path : String) : IO String :=
   try IO.FS.readFile path
   catch | .noFileOrDirectory .. => pure "" | e => throw e
 
+private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) := do
+  if let some dir := (System.FilePath.mk dbPath).parent then
+    IO.FS.createDirAll dir
+  let bin ← duckdbBin
+  let token ← randomToken
+  let myPid ← IO.Process.getPID
+  let initSql := s!"{dbPath}.{myPid}.init.sql"
+  let uriFile := s!"{dbPath}.{myPid}.uri"
+  let fifo := s!"{dbPath}.{myPid}.fifo"
+  let errLog := dbPath ++ ".quack.err"
+  removeIfPresent fifo
+  removeIfPresent uriFile
+  removeIfPresent errLog
+  writeSecretFile initSql
+    s!"LOAD httpfs;\nLOAD quack;\nCOPY (SELECT listen_uri FROM quack_serve('quack:localhost:0', token = '{escaped token}')) TO '{escaped uriFile}' (HEADER false);\n"
+  let mkOut ← IO.Process.output { cmd := "mkfifo", args := #["-m", "600", fifo] }
+  unless mkOut.exitCode == 0 do
+    removeIfPresent initSql
+    throw <| IO.userError s!"mkfifo -m 600 {fifo} failed (exit {mkOut.exitCode}): {mkOut.stderr}"
+  -- Close inherited lock/cap fds > 2 in bash (`sh`/dash errors on multi-digit fds) before `exec duckdb`.
+  let spawnScript :=
+    "setsid bash -c '\n\
+     for f in /proc/$$/fd/*; do\n\
+       fd=${f##*/}\n\
+       if [ \"$fd\" -gt 2 ] 2>/dev/null; then eval \"exec ${fd}>&-\" 2>/dev/null || true; fi\n\
+     done\n\
+     exec \"$1\" -no-agent -init \"$2\" \"$3\" <>\"$4\" >/dev/null 2>\"$5\"\n\
+     ' _ \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" >/dev/null 2>&1 </dev/null &\n\
+     echo $!"
+  let srvPid ← try
+    let spOut ← IO.Process.output { cmd := "bash", args := #["-c", spawnScript, "_", bin, initSql, dbPath, fifo, errLog] }
+    unless spOut.exitCode == 0 do
+      throw <| IO.userError s!"spawning {bin} -no-agent {dbPath} failed (exit {spOut.exitCode}): {spOut.stderr}"
+    let some p := spOut.stdout.trimAscii.toString.toNat?
+      | throw <| IO.userError s!"spawning {bin} -no-agent {dbPath} returned invalid PID: {spOut.stdout}"
+    pure (UInt32.ofNat p)
+  catch e =>
+    removeIfPresent fifo
+    removeIfPresent initSql
+    removeIfPresent uriFile
+    throw e
+  try
+    let mut port? : Option Nat := none
+    for _ in [0:100] do
+      if port?.isNone then
+        let uriText ← readIfPresent uriFile
+        if !uriText.trimAscii.isEmpty then
+          port? := parseListenPort uriText
+      if let some port := port? then
+        let info : ServerInfo := { port, token, pid := srvPid }
+        if ← pingServer dbPath info then
+          writeSecretFile (quackPath dbPath) s!"{info.port} {info.token} {info.pid}\n"
+          serverCache.modify (·.insert dbPath info)
+          return .ok info
+      unless ← isPidAlive srvPid do
+        let errText ← readIfPresent errLog
+        return .error errText
+      IO.sleep 50
+    killPid srvPid
+    let errText ← readIfPresent errLog
+    throw <| IO.userError s!"{bin} -no-agent {dbPath} timed out waiting for Quack server: {errText}"
+  finally
+    removeIfPresent fifo
+    removeIfPresent initSql
+    removeIfPresent uriFile
+
 /-- Ensure a detached DuckDB Quack server is running for `dbPath` and return its connection info.
     Spawns one server per database under `<db>.lock`, saving `port token pid` in `<db>.quack` (0600). -/
 public def ensureServer (dbPath : String) : IO ServerInfo := do
@@ -343,70 +445,21 @@ public def ensureServer (dbPath : String) : IO ServerInfo := do
       if (← isPidAlive info.pid) && (← pidMatchesDb info.pid dbPath) then
         killPid info.pid
       removeIfPresent (quackPath dbPath)
-    if let some dir := (System.FilePath.mk dbPath).parent then
-      IO.FS.createDirAll dir
     let bin ← duckdbBin
-    let token ← randomToken
-    let myPid ← IO.Process.getPID
-    let initSql := s!"{dbPath}.{myPid}.init.sql"
-    let uriFile := s!"{dbPath}.{myPid}.uri"
-    let fifo := s!"{dbPath}.{myPid}.fifo"
-    let errLog := dbPath ++ ".quack.err"
-    removeIfPresent fifo
-    removeIfPresent uriFile
-    removeIfPresent errLog
-    writeSecretFile initSql
-      s!"LOAD httpfs;\nLOAD quack;\nCOPY (SELECT listen_uri FROM quack_serve('quack:localhost:0', token = '{escaped token}')) TO '{escaped uriFile}' (HEADER false);\n"
-    let mkOut ← IO.Process.output { cmd := "mkfifo", args := #["-m", "600", fifo] }
-    unless mkOut.exitCode == 0 do
-      removeIfPresent initSql
-      throw <| IO.userError s!"mkfifo -m 600 {fifo} failed (exit {mkOut.exitCode}): {mkOut.stderr}"
-    -- Close inherited lock/cap fds > 2 in bash (`sh`/dash errors on multi-digit fds) before `exec duckdb`.
-    let spawnScript :=
-      "setsid bash -c '\n\
-       for f in /proc/$$/fd/*; do\n\
-         fd=${f##*/}\n\
-         if [ \"$fd\" -gt 2 ] 2>/dev/null; then eval \"exec ${fd}>&-\" 2>/dev/null || true; fi\n\
-       done\n\
-       exec \"$1\" -no-agent -init \"$2\" \"$3\" <>\"$4\" >/dev/null 2>\"$5\"\n\
-       ' _ \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" >/dev/null 2>&1 </dev/null &\n\
-       echo $!"
-    let srvPid ← try
-      let spOut ← IO.Process.output { cmd := "bash", args := #["-c", spawnScript, "_", bin, initSql, dbPath, fifo, errLog] }
-      unless spOut.exitCode == 0 do
-        throw <| IO.userError s!"spawning {bin} -no-agent {dbPath} failed (exit {spOut.exitCode}): {spOut.stderr}"
-      let some p := spOut.stdout.trimAscii.toString.toNat?
-        | throw <| IO.userError s!"spawning {bin} -no-agent {dbPath} returned invalid PID: {spOut.stdout}"
-      pure (UInt32.ofNat p)
-    catch e =>
-      removeIfPresent fifo
-      removeIfPresent initSql
-      removeIfPresent uriFile
-      throw e
-    try
-      let mut port? : Option Nat := none
-      for _ in [0:100] do
-        if port?.isNone then
-          let uriText ← readIfPresent uriFile
-          if !uriText.trimAscii.isEmpty then
-            port? := parseListenPort uriText
-        if let some port := port? then
-          let info : ServerInfo := { port, token, pid := srvPid }
-          if ← pingServer dbPath info then
-            writeSecretFile (quackPath dbPath) s!"{info.port} {info.token} {info.pid}\n"
-            serverCache.modify (·.insert dbPath info)
-            return info
-        unless ← isPidAlive srvPid do
-          let errText ← readIfPresent errLog
-          throw <| IO.userError s!"{bin} -no-agent {dbPath} exited while starting Quack server: {errText}"
-        IO.sleep 50
-      killPid srvPid
-      let errText ← readIfPresent errLog
-      throw <| IO.userError s!"{bin} -no-agent {dbPath} timed out waiting for Quack server: {errText}"
-    finally
-      removeIfPresent fifo
-      removeIfPresent initSql
-      removeIfPresent uriFile
+    let existed := (← System.FilePath.pathExists dbPath) || (← System.FilePath.pathExists (dbPath ++ ".wal"))
+    match ← startServerOnce dbPath with
+    | .ok info => return info
+    | .error errText =>
+      if existed && isOpenDbErr errText then
+        removeDbFiles dbPath
+        removeIfPresent (quackPath dbPath)
+        removeIfPresent (dbPath ++ ".quack.err")
+        IO.eprintln s!"{dbPath}: unopenable DuckDB file ({oneLine errText}); deleted {dbPath} and {dbPath}.wal, recreating"
+        match ← startServerOnce dbPath with
+        | .ok info => return info
+        | .error err2 => throw <| IO.userError s!"{bin} -no-agent {dbPath} exited while starting Quack server: {err2}"
+      else
+        throw <| IO.userError s!"{bin} -no-agent {dbPath} exited while starting Quack server: {errText}"
 
 /-- Retry `CHECKPOINT` briefly with backoff; warn rather than throw so committed data and `stopServer` proceed. -/
 private def checkpointWithInfo (dbPath : String) (info : ServerInfo) : IO Unit := do
@@ -435,12 +488,6 @@ public def stopServer (dbPath : String) : IO Unit := do
         killPid info.pid
     removeIfPresent (quackPath dbPath)
     removeIfPresent (dbPath ++ ".quack.err")
-
-private def isConnOrAuthErr (stderr : String) : Bool :=
-  hasSubstr stderr "Could not connect to server" ||
-  hasSubstr stderr "Connection refused" ||
-  hasSubstr stderr "Invalid token" ||
-  hasSubstr stderr "Unauthorized"
 
 private def runClient (dbPath : String) (info : ServerInfo) (extraArgs : Array String) (sql : String)
     (retryTransient : Bool) : IO String := do
@@ -596,11 +643,21 @@ select o.module, o.dst, 'open', o.ns from open_ns o where o.module <> o.dst;
 public def schemaCurrent (dbPath : String) : IO Bool := do
   if !(← System.FilePath.pathExists dbPath) && (← readServerInfo? dbPath).isNone then
     return false
-  let hasMeta ← queryNat dbPath
-    "select count(*) as n from information_schema.tables where table_catalog = 'r' and table_schema = 'main' and table_name = 'meta';" "n"
-  if hasMeta == 0 then return false
-  let .arr rows ← query dbPath "select value from meta where key = 'schema_version';" | return false
-  return rows[0]?.bind (·.getObjValAs? String "value" |>.toOption) == some schemaVersion
+  try
+    let hasMeta ← queryNat dbPath
+      "select count(*) as n from information_schema.tables where table_catalog = 'r' and table_schema = 'main' and table_name = 'meta';" "n"
+    if hasMeta == 0 then return false
+    let .arr rows ← query dbPath "select value from meta where key = 'schema_version';" | return false
+    return rows[0]?.bind (·.getObjValAs? String "value" |>.toOption) == some schemaVersion
+  catch e =>
+    let msg := toString e
+    if isMetaUnreadableErr msg || isOpenDbErr msg then
+      withLockPath (dbPath ++ ".lock") do
+        stopServer dbPath
+        removeDbFiles dbPath
+      IO.eprintln s!"{dbPath}: unreadable meta/database ({oneLine msg}); deleted {dbPath} and {dbPath}.wal, recreating"
+      return false
+    throw e
 
 /-- Apply `schemaSql` when the database is new or its `meta.schema_version` differs from `schemaVersion`.
     Returns `true` when the schema was (re)created, `false` when the existing database was already current.
