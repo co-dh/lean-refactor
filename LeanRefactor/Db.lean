@@ -253,10 +253,15 @@ create index i_dep_dst  on dep(dst);
 private def duckdbBin : IO String :=
   return (← IO.getEnv "LEAN_REFACTOR_DUCKDB").getD "duckdb"
 
+/-- Quack talks to localhost only; httpfs reads these and fails on a proxy URL with userinfo
+    (the Claude Code sandbox sets one), so every duckdb child runs without them. -/
+private def noProxy : Array (String × Option String) :=
+  #["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].map (·, none)
+
 private def hasSubstr (s sub : String) : Bool :=
   (s.splitOn sub).length > 1
 
-private inductive DuckErrKind | transient | connOrAuth | openDb | metaUnreadable
+private inductive DuckErrKind | transient | connOrAuth | openDb | metaUnreadable | locked
   deriving BEq
 
 private structure DuckError where
@@ -301,7 +306,8 @@ private def duckMsgPatterns : List (DuckErrKind × String) := [
   (.openDb,     "Could not read enough bytes from file"),
   (.openDb,     "Trying to read a database file with storage version number"),
   (.openDb,     "Invalid storage version"),
-  (.openDb,     "sqlite_scanner")
+  (.openDb,     "sqlite_scanner"),
+  (.locked,     "Could not set lock on file")
 ]
 
 private def msgMatches (kind : DuckErrKind) (msg : String) : Bool :=
@@ -322,6 +328,7 @@ private def classifyDuckError (kind : DuckErrKind) (e : DuckError) : Bool :=
   | .connOrAuth =>
     (e.exceptionType == "IO" || e.exceptionType == "Invalid Input" || e.exceptionType == "HTTP") &&
       msgMatches .connOrAuth e.exceptionMessage
+  | .locked => e.exceptionType == "IO" && msgMatches .locked e.exceptionMessage
   | .transient =>
     (e.exceptionType == "TransactionContext" || e.exceptionType == "Invalid" ||
      e.exceptionType == "IO" || e.exceptionType == "HTTP") &&
@@ -439,7 +446,7 @@ private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String
     let (cmd, args) := match timeoutSecs? with
       | some secs => ("timeout", #[toString secs, bin] ++ duckArgs)
       | none => (bin, duckArgs)
-    let out ← IO.Process.output { cmd, args }
+    let out ← IO.Process.output { cmd, args, env := noProxy }
     return (out.exitCode, out.stdout, out.stderr, s!"{cmd} {" ".intercalate args.toList}")
   finally
     removeIfPresent tmp
@@ -492,7 +499,7 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
      ' _ \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" >/dev/null 2>&1 </dev/null &\n\
      echo $!"
   let srvPid ← try
-    let spOut ← IO.Process.output { cmd := "bash", args := #["-c", spawnScript, "_", bin, initSql, dbPath, fifo, errLog] }
+    let spOut ← IO.Process.output { cmd := "bash", args := #["-c", spawnScript, "_", bin, initSql, dbPath, fifo, errLog], env := noProxy }
     unless spOut.exitCode == 0 do
       throw <| IO.userError s!"spawning {bin} -agent -json {dbPath} failed (exit {spOut.exitCode}): {spOut.stderr}"
     let some p := spOut.stdout.trimAscii.toString.toNat?
@@ -548,13 +555,20 @@ public def ensureServer (dbPath : String) : IO ServerInfo := do
           return info
         if (← isPidAlive info.pid) && (← pidMatchesDb info.pid dbPath) then
           killPid info.pid
-      removeIfPresent (quackPath dbPath)
+    -- `.quack` stays until a new server holds the db lock (its start overwrites it): a pid missing from
+    -- this process's /proc (another pid namespace, e.g. a sandbox) is not a dead server.
+    let old? ← readServerInfo? dbPath
     let bin ← duckdbBin
     let existed := (← System.FilePath.pathExists dbPath) || (← System.FilePath.pathExists (dbPath ++ ".wal"))
     match ← startServerOnce dbPath with
     | .ok info => return info
     | .error errText =>
       let derr? := parseDuckError errText
+      if derr?.any (classifyDuckError .locked) then
+        let srv := match old? with
+          | some i => s!"the Quack server in {quackPath dbPath} (port {i.port}, pid {i.pid}) does not answer this process"
+          | none => s!"{quackPath dbPath} is missing"
+        throw <| IO.userError s!"{dbPath} is locked by another process and {srv}; a process in another network namespace (the Claude Code Bash sandbox) cannot reach a server started outside it, so run this command outside the sandbox ({formatDuckStderr errText})"
       if existed && derr?.any (classifyDuckError .openDb) then
         removeDbFiles dbPath
         removeIfPresent (quackPath dbPath)
@@ -610,11 +624,11 @@ private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
       Except.error (s!"{cmdStr} failed (exit {out.exitCode}): {formatDuckStderr out.stderr}", derr?)
     let rec go : Nat → IO (Except (String × Option DuckError) String)
       | 0 => do
-        let out ← IO.Process.output { cmd := bin, args }
+        let out ← IO.Process.output { cmd := bin, args, env := noProxy }
         if out.exitCode == 0 then return .ok out.stdout
         return fail out (parseDuckError out.stderr)
       | n + 1 => do
-        let out ← IO.Process.output { cmd := bin, args }
+        let out ← IO.Process.output { cmd := bin, args, env := noProxy }
         if out.exitCode == 0 then return .ok out.stdout
         let derr? := parseDuckError out.stderr
         if derr?.any (classifyDuckError .transient) then

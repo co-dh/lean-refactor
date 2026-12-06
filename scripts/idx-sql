@@ -42,7 +42,8 @@ ATTACH 'quack:localhost:$port' AS r (TOKEN '$token');
 USE r;
 $sql
 EOF
-  "$duckdb" -no-agent $fmt -f "$tmp" 2>"$err"
+  # Quack is localhost only; httpfs fails on a proxy URL with userinfo (the Claude Code sandbox sets one).
+  env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY "$duckdb" -no-agent $fmt -f "$tmp" 2>"$err"
 }
 
 is_repo_db() {
