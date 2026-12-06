@@ -63,14 +63,25 @@ public def Repo.fromHere (r : Repo) (path : String) : String :=
 /-- `Repo.here` of the current directory, for the queries that hand sources to path-facing callers. -/
 public def localizer : IO (String → String) := return (← locate).here
 
-/-- Run `act` holding `<db>.lock` exclusively: writers queue on the lock and record their PID,
-    while readers open `<db>` read-only and never need the lock thanks to atomic rename publishing. -/
-public def withIndexLock (r : Repo) (act : IO α) : IO α := do
-  IO.FS.createDirAll (r.root / ".lake/build")
-  let lockPath : System.FilePath := r.db ++ ".lock"
+public structure ServerInfo where
+  port  : Nat
+  token : String
+  pid   : UInt32
+
+public def quackPath (dbPath : String) : String := dbPath ++ ".quack"
+
+private initialize heldLocks : IO.Ref (Std.HashSet String) ← IO.mkRef {}
+private initialize serverCache : IO.Ref (Std.HashMap String ServerInfo) ← IO.mkRef {}
+
+private def withLockPath (lockPath : String) (act : IO α) : IO α := do
+  if (← heldLocks.get).contains lockPath then
+    return ← act
+  if let some dir := (System.FilePath.mk lockPath).parent then
+    IO.FS.createDirAll dir
   let _ ← IO.FS.Handle.mk lockPath .append
   let h ← IO.FS.Handle.mk lockPath .readWrite
   h.lock
+  heldLocks.modify (·.insert lockPath)
   try
     h.rewind
     h.truncate
@@ -78,7 +89,12 @@ public def withIndexLock (r : Repo) (act : IO α) : IO α := do
     h.flush
     act
   finally
+    heldLocks.modify (·.erase lockPath)
     h.unlock
+
+/-- Run `act` holding `<db>.lock` exclusively (re-entrant in-process), recording the holder PID. -/
+public def withIndexLock (r : Repo) (act : IO α) : IO α :=
+  withLockPath (r.db ++ ".lock") act
 
 /-- 0x1D between the two record groups a `syntax-rows` child prints — its syntax nodes, then its
     declaration statements.  One stream and one fork: a second run would re-elaborate the file. -/
@@ -200,6 +216,197 @@ create index i_dep_dst  on dep(dst);
 
 private def duckdbBin : IO String :=
   return (← IO.getEnv "LEAN_REFACTOR_DUCKDB").getD "duckdb"
+
+private def hasSubstr (s sub : String) : Bool :=
+  (s.splitOn sub).length > 1
+
+private def isTransientQuackErr (stderr : String) : Bool :=
+  hasSubstr stderr "Resource temporarily unavailable" || hasSubstr stderr "Server returned nothing"
+
+/-- Atomically write `content` to `path` with mode 0600 so tokens stay private to the owner. -/
+private def writeSecretFile (path content : String) : IO Unit := do
+  let tmp := s!"{path}.{← IO.Process.getPID}.tmp"
+  IO.FS.writeFile tmp ""
+  try
+    IO.setAccessRights tmp { user := { read := true, write := true } }
+    IO.FS.writeFile tmp content
+    IO.FS.rename tmp path
+  catch e =>
+    removeIfPresent tmp
+    throw e
+
+private def randomToken : IO String := do
+  let h ← IO.FS.Handle.mk "/dev/urandom" .read
+  let bytes ← h.read 24
+  let nibble (n : Nat) : Char := Char.ofNat (if n < 10 then 48 + n else 87 + n)
+  let mut out := ""
+  for b in bytes do
+    let v := b.toNat
+    out := out.push (nibble (v / 16)) |>.push (nibble (v % 16))
+  return out
+
+private def isPidAlive (pid : UInt32) : IO Bool := do
+  let stat ← try IO.FS.readFile s!"/proc/{pid}/stat"
+    catch | .noFileOrDirectory .. => return false | e => throw e
+  -- State char immediately follows the last `)` in `/proc/<pid>/stat`; reject zombies (`Z`/`X`).
+  let some tail := (stat.splitOn ")").getLast? | return false
+  let state := tail.trimAsciiStart
+  return !state.isEmpty && !state.startsWith "Z" && !state.startsWith "X"
+
+private def pidMatchesDb (pid : UInt32) (dbPath : String) : IO Bool := do
+  let bytes ← try IO.FS.readBinFile s!"/proc/{pid}/cmdline"
+    catch | .noFileOrDirectory .. => return false | e => throw e
+  let text := String.fromUTF8! (ByteArray.mk (bytes.data.map fun b => if b == 0 then 32 else b))
+  return hasSubstr text dbPath
+
+private def killPid (pid : UInt32) : IO Unit := do
+  _ ← IO.Process.output { cmd := "kill", args := #["-TERM", toString pid] }
+  for _ in [0:30] do
+    unless ← isPidAlive pid do return
+    IO.sleep 100
+  _ ← IO.Process.output { cmd := "kill", args := #["-KILL", toString pid] }
+  for _ in [0:10] do
+    unless ← isPidAlive pid do return
+    IO.sleep 100
+
+private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
+  let raw ← try IO.FS.readFile (quackPath dbPath)
+    catch | .noFileOrDirectory .. => return none | e => throw e
+  let parts := (raw.trimAscii.toString.splitOn " ").filter (!·.isEmpty)
+  match parts with
+  | [pStr, tok, pidStr] =>
+    match pStr.toNat?, pidStr.toNat? with
+    | some port, some pid => return some { port, token := tok, pid := UInt32.ofNat pid }
+    | _, _ => return none
+  | _ => return none
+
+private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String) :
+    IO (UInt32 × String × String × String) := do
+  let bin ← duckdbBin
+  let tmp := s!"{dbPath}.{← IO.Process.getPID}.qq.sql.tmp"
+  let qsql := s!"LOAD httpfs;\nLOAD quack;\nFROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');\n"
+  writeSecretFile tmp qsql
+  try
+    let args := #["-no-agent", "-json", "-f", tmp]
+    let out ← IO.Process.output { cmd := bin, args }
+    return (out.exitCode, out.stdout, out.stderr, s!"{bin} {" ".intercalate args.toList}")
+  finally
+    removeIfPresent tmp
+
+private def pingServer (dbPath : String) (info : ServerInfo) : IO Bool := do
+  let (rc, _, err, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok"
+  if rc == 0 then return true
+  if isTransientQuackErr err then
+    IO.sleep 50
+    let (rc2, _, _, _) ← runQuackQueryRaw dbPath info "SELECT 1 AS ok"
+    return rc2 == 0
+  return false
+
+private def parseListenPort (text : String) : Option Nat :=
+  match ((text.trimAscii.toString.splitOn "\n").headD "").splitOn "quack:localhost:" with
+  | ["", pStr] => pStr.toNat?
+  | _ => none
+
+private def readIfPresent (path : String) : IO String :=
+  try IO.FS.readFile path
+  catch | .noFileOrDirectory .. => pure "" | e => throw e
+
+/-- Ensure a detached DuckDB Quack server is running for `dbPath` and return its connection info.
+    Spawns one server per database under `<db>.lock`, saving `port token pid` in `<db>.quack` (0600). -/
+public def ensureServer (dbPath : String) : IO ServerInfo := do
+  if let some info ← readServerInfo? dbPath then
+    if ← pingServer dbPath info then
+      serverCache.modify (·.insert dbPath info)
+      return info
+  withLockPath (dbPath ++ ".lock") do
+    if let some info ← readServerInfo? dbPath then
+      if ← pingServer dbPath info then
+        serverCache.modify (·.insert dbPath info)
+        return info
+      if (← isPidAlive info.pid) && (← pidMatchesDb info.pid dbPath) then
+        killPid info.pid
+      removeIfPresent (quackPath dbPath)
+    if let some dir := (System.FilePath.mk dbPath).parent then
+      IO.FS.createDirAll dir
+    let bin ← duckdbBin
+    let token ← randomToken
+    let myPid ← IO.Process.getPID
+    let initSql := s!"{dbPath}.{myPid}.init.sql"
+    let uriFile := s!"{dbPath}.{myPid}.uri"
+    let fifo := s!"{dbPath}.{myPid}.fifo"
+    let errLog := dbPath ++ ".quack.err"
+    removeIfPresent fifo
+    removeIfPresent uriFile
+    removeIfPresent errLog
+    writeSecretFile initSql
+      s!"LOAD httpfs;\nLOAD quack;\nCOPY (SELECT listen_uri FROM quack_serve('quack:localhost:0', token = '{escaped token}')) TO '{escaped uriFile}' (HEADER false);\n"
+    let mkOut ← IO.Process.output { cmd := "mkfifo", args := #["-m", "600", fifo] }
+    unless mkOut.exitCode == 0 do
+      removeIfPresent initSql
+      throw <| IO.userError s!"mkfifo -m 600 {fifo} failed (exit {mkOut.exitCode}): {mkOut.stderr}"
+    -- Close inherited lock/cap fds > 2 in bash (`sh`/dash errors on multi-digit fds) before `exec duckdb`.
+    let spawnScript :=
+      "setsid bash -c '\n\
+       for f in /proc/$$/fd/*; do\n\
+         fd=${f##*/}\n\
+         if [ \"$fd\" -gt 2 ] 2>/dev/null; then eval \"exec ${fd}>&-\" 2>/dev/null || true; fi\n\
+       done\n\
+       exec \"$1\" -no-agent -init \"$2\" \"$3\" <>\"$4\" >/dev/null 2>\"$5\"\n\
+       ' _ \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" >/dev/null 2>&1 </dev/null &\n\
+       echo $!"
+    let srvPid ← try
+      let spOut ← IO.Process.output { cmd := "bash", args := #["-c", spawnScript, "_", bin, initSql, dbPath, fifo, errLog] }
+      unless spOut.exitCode == 0 do
+        throw <| IO.userError s!"spawning {bin} -no-agent {dbPath} failed (exit {spOut.exitCode}): {spOut.stderr}"
+      let some p := spOut.stdout.trimAscii.toString.toNat?
+        | throw <| IO.userError s!"spawning {bin} -no-agent {dbPath} returned invalid PID: {spOut.stdout}"
+      pure (UInt32.ofNat p)
+    catch e =>
+      removeIfPresent fifo
+      removeIfPresent initSql
+      removeIfPresent uriFile
+      throw e
+    try
+      let mut port? : Option Nat := none
+      for _ in [0:100] do
+        if port?.isNone then
+          let uriText ← readIfPresent uriFile
+          if !uriText.trimAscii.isEmpty then
+            port? := parseListenPort uriText
+        if let some port := port? then
+          let info : ServerInfo := { port, token, pid := srvPid }
+          if ← pingServer dbPath info then
+            writeSecretFile (quackPath dbPath) s!"{info.port} {info.token} {info.pid}\n"
+            serverCache.modify (·.insert dbPath info)
+            return info
+        unless ← isPidAlive srvPid do
+          let errText ← readIfPresent errLog
+          throw <| IO.userError s!"{bin} -no-agent {dbPath} exited while starting Quack server: {errText}"
+        IO.sleep 50
+      killPid srvPid
+      let errText ← readIfPresent errLog
+      throw <| IO.userError s!"{bin} -no-agent {dbPath} timed out waiting for Quack server: {errText}"
+    finally
+      removeIfPresent fifo
+      removeIfPresent initSql
+      removeIfPresent uriFile
+
+/-- Stop the Quack server for `dbPath` (if running) and remove `<db>.quack`. -/
+public def stopServer (dbPath : String) : IO Unit := do
+  withLockPath (dbPath ++ ".lock") do
+    serverCache.modify (·.erase dbPath)
+    if let some info ← readServerInfo? dbPath then
+      if ← isPidAlive info.pid then
+        if ← pingServer dbPath info then
+          let (rc1, _, err1, cmd1) ← runQuackQueryRaw dbPath info "CHECKPOINT"
+          unless rc1 == 0 do
+            throw <| IO.userError s!"{cmd1} (CHECKPOINT) failed (exit {rc1}): {err1}"
+          let (rc2, _, err2, cmd2) ← runQuackQueryRaw dbPath info s!"CALL quack_stop('quack:localhost:{info.port}')"
+          unless rc2 == 0 do
+            throw <| IO.userError s!"{cmd2} (quack_stop) failed (exit {rc2}): {err2}"
+        killPid info.pid
+    removeIfPresent (quackPath dbPath)
+    removeIfPresent (dbPath ++ ".quack.err")
 
 /-- Spawn `$LEAN_REFACTOR_DUCKDB` (default `duckdb`) with `-no-agent` and `extraArgs`, running `sql`
     from a per-process temp file so concurrent readers never collide. -/

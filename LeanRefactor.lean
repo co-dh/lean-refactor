@@ -5470,6 +5470,7 @@ private def usage : String := String.intercalate "\n" [
   "query",
   row "index [--full] [-K k=v]" "bring the index up to date: changed modules only, every package;",
   row "" "fails naming each module edited since its last build",
+  row "serve [--stop]" "start or stop the DuckDB Quack server for the repository index",
   row "uses d" "modules that use d",
   row "stmt frag" "signatures of declarations whose name has frag in it",
   row "dup [--min-nodes n]" "repeated source subtrees",
@@ -5603,6 +5604,21 @@ def main (args : List String) : IO UInt32 := do
   -- Reads only the db and the sources it names, so it runs from any directory, before the `LEAN_PATH` check.
   if let "halstead" :: dbPath :: modules := args then return ← Halstead.run dbPath modules
   if let "halstead-diff" :: rest := args then return ← Halstead.runDiff rest
+  if args == ["serve"] then
+    let db := (← Db.locate).db
+    let info ← Db.ensureServer db
+    IO.println s!"serving {db} on quack:localhost:{info.port} (pid {info.pid})"
+    return 0
+  if args == ["serve", "--stop"] then
+    Db.stopServer (← Db.locate).db
+    return 0
+  if let ["serve", dbPath] := args then
+    let info ← Db.ensureServer dbPath
+    IO.println s!"serving {dbPath} on quack:localhost:{info.port} (pid {info.pid})"
+    return 0
+  if let ["serve", "--stop", dbPath] := args then
+    Db.stopServer dbPath
+    return 0
   -- Flags mean the same thing for every command that takes them, so they are read once here rather
   -- than in each arm; that also makes their position in the argument list free.
   let apply := args.contains "--apply"
