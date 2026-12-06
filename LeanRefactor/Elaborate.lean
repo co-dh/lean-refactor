@@ -52,19 +52,16 @@ public def setupsVar : String := "LEAN_REFACTOR_SETUPS"
 /-- The environment a child is spawned with: this process's prepared directory, else the one it
     was handed as a child itself. -/
 public def childEnv : IO (Array (String × Option String)) := do
-  let dir ← match ← preparedSetups.get with
-    | some d => pure d.toString
-    | none => return #[(setupsVar, some ((← IO.getEnv setupsVar).getD ""))]
-  return #[(setupsVar, some dir)]
+  let inherited := (← IO.getEnv setupsVar).getD ""
+  return #[(setupsVar, some ((← preparedSetups.get).map toString |>.getD inherited))]
 
 private def preparedFile (dir : System.FilePath) (path : String) : System.FilePath :=
   (dir / path).addExtension "setup.json"
 
 /-- `lake setup-file path`, the setup Lake hands the editor for a file no target builds: its last
-    line of output is the `ModuleSetup`, returned with that line.  Its imports are checked first, so
-    it builds nothing. -/
+    line of output is the `ModuleSetup`, returned with that line.  It builds the imports that are
+    not up to date, so every caller checks them first (`importsBuilt`). -/
 private def runSetupFile (path : String) (built : System.FilePath) : IO (ModuleSetup × String) := do
-  importsBuilt #[path]
   let out ← IO.Process.output { cmd := "lake", args := #["setup-file", path] }
   let fail (why : String) : IO (ModuleSetup × String) := throw <| IO.userError s!"{path}: {built} does \
     not exist (no build wrote it) and `lake setup-file {path}` {why}; run `lake build` on the module first"
@@ -85,6 +82,7 @@ private def lakeSetupFile (path : String) (built : System.FilePath) : IO ModuleS
   if env?.isSome then
     throw <| IO.userError s!"{path}: {built} does not exist and the parent prepared no setup for it; \
       a child never runs `lake setup-file`, which builds"
+  importsBuilt #[path]
   return (← runSetupFile path built).1
 
 /-- Every `[name, hash]` pair anywhere in a lake trace: how a trace lists each input it hashed. -/
