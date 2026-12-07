@@ -160,12 +160,12 @@
   },
   {
     "id": "SETUP-ERR-SIZE",
-    "mark": "○",
+    "mark": "●",
     "name": "in-process setup failure message can carry lake whole report",
     "content": "After TOOL-SETUPFILE (bf0213d), `lakeSetups` captures Lake progress with IO.FS.withIsolatedStreams; when a failing file job log is empty, its message carries the whole captured report (about 800 KB of replayed import warnings on rel). Also unexercised: a stale non-import target (extern lib, dynlib) now reports `it would build a target that is not up to date` per file. Make a failure name the file and the failing target only, and test both paths.",
     "deps": [
       "TOOL-SETUPFILE"
     ],
-    "sha": ""
+    "sha": "d9ab9d4"
   }
 ]
