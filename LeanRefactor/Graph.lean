@@ -11,15 +11,7 @@ namespace LeanRefactor.Graph
 /-- The viewer, still holding the `__REPO__` and `__GRAPH_DATA__` markers, read at RUN time from the
     tool's own checkout.  Not `include_str`: nothing traces that input, so every edit to the page
     after the first built "successfully" while the binary kept serving the old one. -/
-private def page : IO String := do
-  -- `.lake/build/bin/lean-refactor` — three levels up is the checkout the page lives in.
-  let exe ← IO.appPath
-  let some root := exe.parent >>= (·.parent) >>= (·.parent) >>= (·.parent)
-    | throw <| IO.userError s!"cannot locate the lean-refactor checkout from {exe}"
-  let path := root / "LeanRefactor" / "viz.html"
-  unless ← path.pathExists do
-    throw <| IO.userError s!"the viewer template is missing: {path}"
-  IO.FS.readFile path
+private def page : IO String := do IO.FS.readFile (← Db.toolFile ("LeanRefactor" / "viz.html"))
 
 /-- A JSON string cell.  `<` is escaped: the data is inlined in a `<script>` element, and the HTML
     parser ends that element at the first `</script` however deep inside a string literal it sits. -/

@@ -29,10 +29,11 @@
 # `--version` prints the commit it runs, `--binary` the path of the binary (idx-sql runs it outside any lake package).
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
 if [ -x "$root/libexec/lean-refactor" ]; then
-  exe=$root/libexec/lean-refactor; cap=${CAP:-$HOME/.local/bin/cap}; version=$(cat "$root/VERSION"); build=false
+  exe=$root/libexec/lean-refactor; version=$(cat "$root/VERSION"); build=false
 else
-  exe=$root/.lake/build/bin/lean-refactor; cap=$root/scripts/cap; version="$(git -C "$root" rev-parse HEAD)-dev"; build=true
+  exe=$root/.lake/build/bin/lean-refactor; version="$(git -C "$root" rev-parse HEAD)-dev"; build=true
 fi
+cap=$root/scripts/cap
 case "${1:-}" in
   --version) echo "$version"; exit 0 ;;
   --binary) if $build; then (cd "$root" && "$cap" lake build -q >&2) || exit 1; fi; echo "$exe"; exit 0 ;;

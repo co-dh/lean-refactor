@@ -604,10 +604,7 @@ private def verifiedEdits (env : Environment) (path source : String) (edits : Ar
     the target repository as its working directory -- that is what lets it read the target's
     `.ilean` files -- so a relative `./scripts/cap` looked for it in the wrong tree and every
     transactional edit failed its build gate with "could not execute external process". -/
-private def capPath : IO String := do
-  let exe ← IO.appPath                      -- <root>/.lake/build/bin/lean-refactor
-  let up (p : System.FilePath) : System.FilePath := p.parent.getD ⟨"."⟩
-  pure (up (up (up (up exe))) / "scripts" / "cap").toString
+private def capPath : IO String := return (← Db.toolFile ("scripts" / "cap")).toString
 
 /-- Elaborating ONE file has to load the precompiled dynlibs and plugins its imports need itself:
     `lake build` passes them, `lake env lean <file>` does not, so every `@[extern]` in the cone fails
