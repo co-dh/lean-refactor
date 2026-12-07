@@ -456,6 +456,72 @@ private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
     | _ => throw bad
   | _ => throw bad
 
+/-- Quack has no unix-socket transport (its URI is `host:port`, HTTP only) and ignores `http_proxy`, while a
+    Claude Code sandbox command has a private network namespace whose only exit is the sandbox's HTTP proxy.
+    So the one thing that reaches a server outside it is a CONNECT through that proxy: `socat` listens on a
+    loopback port of this namespace and tunnels each connection to `localhost:<server port>` via the proxy. -/
+private structure ProxyUrl where
+  host : String
+  port : Nat
+  auth : Option String
+
+/-- `http://[user:pass@]host:port` -/
+private def parseProxyUrl (url : String) : Except String ProxyUrl := do
+  let some rest := url.dropPrefix? "http://" | throw s!"proxy URL is not http://[user:pass@]host:port: {url}"
+  let (auth, hp) := match rest.toString.splitOn "@" with
+    | [hp] => (none, hp)
+    | parts => (some ("@".intercalate parts.dropLast), parts.getLast!)
+  match hp.trimAsciiEnd.toString.splitOn ":" with
+  | [host, p] =>
+    let some port := p.toNat? | throw s!"proxy URL has no numeric port: {url}"
+    return { host, port, auth }
+  | _ => throw s!"proxy URL is not http://[user:pass@]host:port: {url}"
+
+/-- Does anything answer an HTTP request on `127.0.0.1:port` of this namespace? (A Quack server answers any.) -/
+private def answers (port : Nat) : IO Bool := do
+  let o ← IO.Process.output { cmd := "bash", args := #["-c",
+    "exec 3<>/dev/tcp/127.0.0.1/$1 && printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3 && IFS= read -r -t 3 l <&3 && [ -n \"$l\" ]",
+    "probe", toString port] }
+  return o.exitCode == 0
+
+public def stopRelay (r : IO.Process.Child ⟨.piped, .null, .piped⟩) : IO Unit := do
+  let (stdin, r) ← r.takeStdin
+  stdin.flush  -- its last use: the handle is freed here, which closes the pipe, before `wait`
+  _ ← r.wait
+
+/-- The port a client of the Quack server on `port` connects to, and the relay child that provides it:
+    `port` itself when the server answers directly (no sandbox); else a loopback port tunnelled through the
+    proxy of `http_proxy` (the child ends with its owner).  Throws naming the proxy refusal when neither works. -/
+public def startRelay (port : Nat) : IO (Nat × Option (IO.Process.Child ⟨.piped, .null, .piped⟩)) := do
+  if ← answers port then return (port, none)
+  let url? ← match ← IO.getEnv "http_proxy" with
+    | some u => pure (some u)
+    | none => IO.getEnv "HTTP_PROXY"
+  let some url := url?.filter (!·.isEmpty) | return (port, none)
+  let proxy ← IO.ofExcept (parseProxyUrl url |>.mapError IO.userError)
+  let pid ← IO.Process.getPID
+  let mut last := ""
+  for i in [0:16] do
+    let lp := 20000 + (pid.toNat * 7 + i * 131) % 40000
+    let auth := proxy.auth.elim "" (s!",proxyauth={·}")
+    -- `sh` ends socat when its stdin closes (`stopRelay`, or this process dying): `Child.kill` is SIGKILL and would orphan it
+    let child ← IO.Process.spawn { cmd := "sh", args := #["-c", "socat \"$@\" & p=$!; { read -r _; kill $p; } & wait $p", "relay",
+      s!"TCP-LISTEN:{lp},bind=127.0.0.1,reuseaddr,fork", s!"PROXY:{proxy.host}:localhost:{port},proxyport={proxy.port}{auth}"],
+      stdin := .piped, stdout := .null, stderr := .piped }
+    let mut up := false
+    for _ in [0:150] do
+      if (← child.tryWait).isSome then break
+      if ← answers lp then up := true; break
+      IO.sleep 20
+    if up then return (lp, some child)
+    if let some rc ← child.tryWait then
+      last := s!"socat exit {rc}: {(← child.stderr.readToEnd).trimAscii}"
+      continue
+    stopRelay child
+    throw <| IO.userError s!"the proxy {proxy.host}:{proxy.port} does not tunnel to localhost:{port} (the relay on 127.0.0.1:{lp} got no answer): \
+      add \"localhost\" to sandbox.network.allowedDomains in the Claude Code settings, or run this command outside the sandbox"
+  throw <| IO.userError s!"no free loopback port for the Quack relay after 16 tries; last: {last}"
+
 /-- A `duckdb` CLI kept open on pipes for the life of this process, attached to one Quack server: every
     query of this process goes through it, so a process starts one `duckdb` (the extensions and the
     `ATTACH` once), not one per query.  `-bail`: the first error ends the client, so a statement after
@@ -464,16 +530,24 @@ private def readServerInfo? (dbPath : String) : IO (Option ServerInfo) := do
 private structure Client where
   child : IO.Process.Child ⟨.piped, .piped, .piped⟩
   port  : Nat
+  ep    : Nat   -- the port the client connects to: `port`, or the loopback end of the sandbox relay
+  relay : Option (IO.Process.Child ⟨.piped, .null, .piped⟩)
   token : String
   seq   : IO.Ref Nat
+
+private def Client.stop (c : Client) : IO Unit := do
+  c.child.kill; _ ← c.child.wait
+  c.relay.forM stopRelay
 
 /-- Clients by db path.  The lock is held for a whole request, so threads never interleave on a pipe. -/
 private initialize clients : Std.Mutex (Std.HashMap String Client) ← Std.Mutex.new {}
 
 private def spawnClient (info : ServerInfo) : IO Client := do
   let bin ← duckdbBin
-  let child ← IO.Process.spawn { cmd := bin, args := #["-no-agent", "-json", "-bail"], env := noProxy, stdin := .piped, stdout := .piped, stderr := .piped }
-  return { child, port := info.port, token := info.token, seq := ← IO.mkRef 0 }
+  let (ep, relay) ← startRelay info.port
+  let child ← try IO.Process.spawn { cmd := bin, args := #["-no-agent", "-json", "-bail"], env := noProxy, stdin := .piped, stdout := .piped, stderr := .piped }
+    catch e => do relay.forM stopRelay; throw e
+  return { child, port := info.port, ep, relay, token := info.token, seq := ← IO.mkRef 0 }
 
 /-- The output lines before `line` (the answer to the marker query), `none` when the stream ends first. -/
 private partial def readUntil (h : IO.FS.Handle) (line : String) (acc : String := "") : IO (Option String) := do
@@ -508,31 +582,31 @@ private def ask (c : Client) (init sql : String) (timeoutSecs? : Option Nat) : I
 
 /-- Run `sql` on the server of `info` through this process's client for `dbPath`, starting it if needed:
     `(exit code, stdout, stderr, the client's description)`; the client is dropped when it ended. -/
-private def clientRun (dbPath : String) (info : ServerInfo) (sql : String) (timeoutSecs? : Option Nat := none) :
+private def clientRun (dbPath : String) (info : ServerInfo) (sql : Nat → String) (timeoutSecs? : Option Nat := none) :
     IO (UInt32 × String × String × String) :=
   clients.atomically do
     let old? := (← get).get? dbPath
     if let some c := old?.filter fun c => c.port != info.port || c.token != info.token then
-      c.child.kill; _ ← c.child.wait; modify (·.erase dbPath)
+      c.stop; modify (·.erase dbPath)
     let (c, init) ← match (← get).get? dbPath with
       | some c => pure (c, "")
       | none => do
         let c ← spawnClient info
         modify (·.insert dbPath c)
-        pure (c, s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{info.port}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n")
-    let (rc, out, err) ← ask c init sql timeoutSecs?
-    if rc != 0 then modify (·.erase dbPath)
+        pure (c, s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{c.ep}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n")
+    let (rc, out, err) ← ask c init (sql c.ep) timeoutSecs?
+    if rc != 0 then c.stop; modify (·.erase dbPath)
     return (rc, out, err, s!"duckdb client of quack:localhost:{info.port}")
 
 /-- End this process's client for `dbPath`, if any (its server is going away). -/
 private def closeClient (dbPath : String) : IO Unit :=
   clients.atomically do
     if let some c := (← get).get? dbPath then
-      c.child.kill; _ ← c.child.wait; modify (·.erase dbPath)
+      c.stop; modify (·.erase dbPath)
 
 private def runQuackQueryRaw (dbPath : String) (info : ServerInfo) (sql : String)
     (timeoutSecs? : Option Nat := none) : IO (UInt32 × String × String × String) :=
-  clientRun dbPath info s!"FROM quack_query('quack:localhost:{info.port}', '{escaped sql}', token = '{escaped info.token}');" timeoutSecs?
+  clientRun dbPath info (fun ep => s!"FROM quack_query('quack:localhost:{ep}', '{escaped sql}', token = '{escaped info.token}');") timeoutSecs?
 
 /-- `none` when the server answers, else why it did not (the failed command's exit code and stderr). -/
 private def pingServer (dbPath : String) (info : ServerInfo) (timeoutSecs : Nat := 2) : IO (Option String) := do
@@ -661,7 +735,7 @@ private def lockedMsg (dbPath : String) (old? : Option ServerInfo) (ping detail 
   let srv := match old? with
     | some i => s!"the Quack server in {quackPath dbPath} (port {i.port}, pid {i.pid}) does not answer this process{ping}"
     | none => s!"{quackPath dbPath} is missing"
-  s!"{dbPath} is locked by another process and {srv}; a process in another network namespace (the Claude Code Bash sandbox) cannot reach a server started outside it, so run this command outside the sandbox: alone, by its full path, with no `cd`, `;`, `&&`, pipe or redirect, so `sandbox.excludedCommands` matches it{detail}"
+  s!"{dbPath} is locked by another process and {srv}; a process in another network namespace (the Claude Code Bash sandbox) cannot reach a server started outside it, so either add \"localhost\" to sandbox.network.allowedDomains (the client then tunnels through the sandbox proxy with socat) or run this command outside the sandbox: alone, by its full path, with no `cd`, `;`, `&&`, pipe or redirect, so `sandbox.excludedCommands` matches it{detail}"
 
 /-- Ensure a detached DuckDB Quack server is running for `dbPath` and return its connection info.
     Spawns one server per database under `<db>.lock`, saving `port token pid` in `<db>.quack` (0600). -/
@@ -749,7 +823,7 @@ private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
   IO.FS.writeFile (usedPath dbPath) ""
   let pid ← IO.Process.getPID
   let once : IO (Except (String × Option DuckError) String) := do
-    let (rc, out, err, cmd) ← clientRun dbPath info sql
+    let (rc, out, err, cmd) ← clientRun dbPath info fun _ => sql
     if rc == 0 then return .ok out
     return .error (s!"{cmd} failed (exit {rc}): {formatDuckStderr err}", parseDuckError err)
   let rec go : Nat → IO (Except (String × Option DuckError) String)
