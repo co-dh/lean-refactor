@@ -25,30 +25,54 @@ sql=$1
 umask 077
 tmp=$(mktemp)
 err=$(mktemp)
-trap 'rm -f "$tmp" "$err"' EXIT
+trap 'rm -f "$tmp" "$err" "$tmp.fifo" "$tmp.port" "$tmp.rerr"' EXIT
 
-ensure_srv() {
+lr() {
   if [ -f lakefile.lean ] || [ -f lakefile.toml ]; then
-    "$here/lean-refactor" serve "$db" >/dev/null
+    "$here/lean-refactor" "$@"
   else
-    "$("$here/lean-refactor" --binary)" serve "$db" >/dev/null
+    "$("$here/lean-refactor" --binary)" "$@"
   fi
+}
+
+ensure_srv() { lr serve "$db" >/dev/null 3>&-; }
+
+# The port to ATTACH: the server's own when it answers directly, else the loopback end of a tunnel through the
+# sandbox's HTTP proxy (`lean-refactor relay`, which ends when its stdin, the fifo held open by fd 3, closes).
+ep=
+epfor=
+relay_ep() {
+  [ "$epfor" != "$port" ] || return 0
+  if [ -n "$epfor" ]; then exec 3>&-; wait "$rpid";  rm -f "$tmp.fifo" "$tmp.port"; fi
+  epfor=$port
+  ep=$port
+  [ -n "${http_proxy:-${HTTP_PROXY:-}}" ] || return 0
+  mkfifo "$tmp.fifo"
+  exec 3<>"$tmp.fifo"
+  lr relay "$port" "$tmp.port" <"$tmp.fifo" 3>&- 2>"$tmp.rerr" &
+  rpid=$!
+  while [ ! -s "$tmp.port" ]; do
+    kill -0 "$rpid" 2>/dev/null || { echo "idx-sql: quack relay failed: $(cat "$tmp.rerr")" >&2; exit 1; }
+    sleep 0.05
+  done
+  ep=$(cat "$tmp.port")
 }
 
 run_once() {
   { read -r port token _pid; read -r served; } < "${db}.quack" || return 1
   : > "${db}.quack.used"
   [ "$served" = "$(readlink -m "$db")" ] || { echo "idx-sql: ${db}.quack names the server of $served, not $db" >"$err"; return 1; }
+  relay_ep
   cat > "$tmp" <<EOF
 SET errors_as_json = true;
 LOAD httpfs;
 LOAD quack;
-ATTACH 'quack:localhost:$port' AS r (TOKEN '$token');
+ATTACH 'quack:localhost:$ep' AS r (TOKEN '$token');
 USE r;
 $sql
 EOF
   # Quack is localhost only; httpfs fails on a proxy URL with userinfo (the Claude Code sandbox sets one).
-  env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY "$duckdb" -no-agent $fmt -f "$tmp" 2>"$err"
+  env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY "$duckdb" -no-agent $fmt -f "$tmp" 2>"$err" 3>&-
 }
 
 is_repo_db() {

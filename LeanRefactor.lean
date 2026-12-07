@@ -5865,6 +5865,16 @@ def main (args : List String) : IO UInt32 := do
   -- Reads only the db and the sources it names, so it runs from any directory, before the `LEAN_PATH` check.
   if let "halstead" :: dbPath :: modules := args then return ← Halstead.run dbPath modules
   if let "halstead-diff" :: rest := args then return ← Halstead.runDiff rest
+  if let ["relay", p, portFile] := args then
+    -- idx-sql's tunnel: write the port to connect to into `portFile`, hold the relay until our stdin closes
+    let some port := p.toNat? | throw <| IO.userError s!"relay: {p} is not a port number"
+    let (ep, relay) ← Db.startRelay port
+    IO.FS.writeFile (portFile ++ ".tmp") s!"{ep}\n"
+    IO.FS.rename (portFile ++ ".tmp") portFile
+    let stdin ← IO.getStdin
+    while !(← stdin.getLine).isEmpty do pure ()
+    relay.forM Db.stopRelay
+    return 0
   if args == ["serve"] then
     let db := (← Db.locate).db
     let info ← Db.ensureServer db

@@ -158,6 +158,15 @@ The server is started on demand and records `port token pid` in `.lake/build/ref
 place inside one transaction per package, so concurrent readers see the previous committed index via
 snapshot isolation until commit, while concurrent `index` runs queue on `.lake/build/refactor-index.duckdb.lock`.
 
+**From a Claude Code sandbox.** A sandboxed command has a private network namespace, so the server (started outside)
+is not reachable on `localhost`; Quack has no unix-socket transport and ignores `http_proxy`, and the sandbox blocks
+creating unix sockets.  The client therefore probes the port first and, when nothing answers and `http_proxy` is set,
+starts a `socat` relay on a loopback port that tunnels `localhost:<port>` through the sandbox's HTTP proxy
+(`CONNECT`), for `lean-refactor` itself and, via `lean-refactor relay`, for `idx-sql`.  It needs one setting, in the
+Claude Code user settings: `{"sandbox": {"network": {"allowedDomains": ["localhost"]}}}` (every host-localhost port
+becomes reachable to proxied commands); without it the proxy answers 403 and the command fails naming that entry.
+`scripts/test-quack-relay.sh` tests the tunnel against a fake proxy.
+
 The database stays up to date by itself: every command that reads it first runs the same freshness check
 as `index`, over every package of the repository (root and nested), because a query reads all their rows.
 Per package it compares each module's artefact hashes (`<M>.ilean.hash`, `<M>.olean*.hash`) with the
