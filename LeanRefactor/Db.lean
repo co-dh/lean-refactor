@@ -598,7 +598,8 @@ private def clientRun (dbPath : String) (info : ServerInfo) (sql : Nat → Strin
         modify (·.insert dbPath c)
         pure (c, s!"SET errors_as_json = true;\nLOAD httpfs;\nLOAD quack;\nATTACH 'quack:localhost:{c.ep}' AS r (TOKEN '{escaped info.token}');\nUSE r;\n")
     let (rc, out, err) ← ask c init (sql c.ep) timeoutSecs?
-    if rc != 0 then c.stop; modify (·.erase dbPath)
+    -- `ask` already reaped the client when rc ≠ 0: `Child.kill` on it is ESRCH, so only its relay is left to stop
+    if rc != 0 then liftM (c.relay.forM stopRelay); modify (·.erase dbPath)
     return (rc, out, err, s!"duckdb client of quack:localhost:{info.port}")
 
 /-- End this process's client for `dbPath`, if any (its server is going away). -/
