@@ -27,6 +27,8 @@ fi
 cat > "$work/gone.sh" <<'EOF'
 #!/bin/sh
 IFS= read -r req
+# read the whole request first: closing on unread input resets the connection before the client reads the answer
+while IFS= read -r h && [ "$h" != "$(printf '\r')" ]; do :; done
 printf 'HTTP/1.1 502 Bad Gateway\r\n\r\n'
 EOF
 socat TCP-LISTEN:40311,bind=127.0.0.1,reuseaddr,fork EXEC:"sh $work/gone.sh" 2>"$work/proxy.err" &
@@ -63,6 +65,17 @@ if $host; then
   rc=0; "$root/scripts/lean-refactor" serve "$db" > "$work/out" 2>&1 || rc=$?
   if [ "$rc" -eq 0 ] && grep -q "serving $db on quack:localhost:" "$work/out" && [ "$(head -1 "$db.quack" | cut -d' ' -f1)" != 40399 ]
   then echo "ok   host-restart"; else echo "FAIL host-restart: exit $rc"; cat "$work/out"; fail=1; fi
+  # idx-sql over a stale `.quack`, directly (no proxy) and through the 502 proxy: restarts and answers
+  "$root/scripts/lean-refactor" serve --stop "$db"
+  printf '%s\n%s\n' "40399 tok 999999" "$db" > "$db.quack"
+  rc=0; env -u http_proxy "$root/scripts/idx-sql" --no-refresh --db "$db" "select 42 as x" > "$work/out" 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q '"x":42' "$work/out"; then echo "ok   host-restart-idx-sql-direct"
+  else echo "FAIL host-restart-idx-sql-direct: exit $rc"; cat "$work/out"; fail=1; fi
+  "$root/scripts/lean-refactor" serve --stop "$db"
+  printf '%s\n%s\n' "40399 tok 999999" "$db" > "$db.quack"
+  rc=0; "$root/scripts/idx-sql" --no-refresh --db "$db" "select 42 as x" > "$work/out" 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q '"x":42' "$work/out"; then echo "ok   host-restart-idx-sql-proxy"
+  else echo "FAIL host-restart-idx-sql-proxy: exit $rc"; cat "$work/out"; fail=1; fi
 else
   echo "note host-restart runs only on the host (this run is in $(readlink /proc/self/ns/pid))"
 fi
