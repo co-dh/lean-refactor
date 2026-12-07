@@ -1417,13 +1417,41 @@ private def scanFileFor (path moduleName : String) (renames : Array (Name × Nam
       else s!"{moduleName} did not build, so the index has no rows for it; fix its errors, build it (`lake build {moduleName}`), run `lean-refactor index`"
     IO.eprintln s!"{path}: no {ileanPath moduleName}: {why}"
     return .error 1
+  -- A child per file answers from the rows its parent read (`prefetchScans`), not a client of its own.
+  let query ← match ← Elaborate.preparedPath? path "rows.json" with
+    | some file =>
+      unless ← file.pathExists do
+        IO.eprintln s!"{path}: no {file}: the parent that forked this child read no index rows for it"
+        return .error 1
+      Db.replay file
+    | none => pure (Db.query (← Db.locate).db)
   let ilean := (← Ilean.load (ileanPath moduleName)).references
-  match ← SiteIndex.load (← Db.locate).db path moduleName source ilean renames
+  match ← SiteIndex.load query path moduleName source ilean renames
       (allCommands := !(namespaceMoves (renames.toList)).isEmpty) with
   | .error e => IO.eprintln e; return .error 1
   | .ok s => return .ok { source, fileMap := s.fileMap, commands := s.commands, references := ilean,
                           trees := s.trees, env := s.env, unrecorded := s.unrecorded, patterns := s.patterns,
                           shadowed := s.shadowed, isToken := s.isToken }
+
+/-- Read, in this process's one client, the index rows `scanFileFor` reads for each of `paths`, and
+    write each file's to `<path>.rows.json` in the prepared directory: a child per file then starts no
+    `duckdb` client (one each measured 49 of 49 on a 56-file collapse).  It runs `SiteIndex.load`
+    itself, because each select depends on the rows before it.  A file `scanFileFor` stops on before
+    reading (no module, no `.ilean`) gets no rows: its child reports that, as it always did. -/
+private def prefetchScans (paths : Array String) (renames : Array (Name × Name)) : IO Unit := do
+  if (← IO.getEnv "LEAN_REFACTOR_FORCE_ELAB").isSome || (← elaborateSites.get) then return
+  let db := (← Db.locate).db
+  for path in paths do
+    let .ok moduleName ← moduleNameOf? path | continue
+    unless ← System.FilePath.pathExists (ileanPath moduleName) do continue
+    let some file ← Elaborate.preparedPath? path "rows.json"
+      | throw <| IO.userError s!"{path}: prefetchScans runs outside the `withSetups` that hands its rows to the child"
+    let seen ← IO.mkRef #[]
+    -- the scan is the child's to report: an `.error` here is the one its replay reproduces
+    discard <| SiteIndex.load (Db.recording db seen) path moduleName (← IO.FS.readFile path)
+      (← Ilean.load (ileanPath moduleName)).references renames (allCommands := !(namespaceMoves renames.toList).isEmpty)
+    if let some dir := file.parent then IO.FS.createDirAll dir
+    IO.FS.writeFile file (Db.answersJson (← seen.get)).compress
 
 /-- The quoted-name nodes `` `a.b `` of `stx` whose literal is exactly `n`. -/
 private partial def nameLiterals (stx : Syntax) (n : Name) : Array Syntax :=
@@ -1762,15 +1790,18 @@ private def buildChanged (before : Array (String × String)) : IO UInt32 := do
     every step, and one file's failure no longer takes the run down.
     With `apply` each child writes its own file and builds nothing; the modules they changed are
     built here, once, after the last child (`buildChanged`), so the next command reads `.olean`s
-    of the sources as written. -/
+    of the sources as written.  `scanFor?` names the renames each child scans its file for, whose index
+    rows are read here first (`prefetchScans`). -/
 private def forkPerFile (pattern : String) (childArgs : String → Array String) (apply : Bool)
-    (mentioning : Array String := #[]) (selection? : Option (Array String) := none) : IO UInt32 := do
+    (mentioning : Array String := #[]) (selection? : Option (Array String) := none)
+    (scanFor? : Option (Array (Name × Name)) := none) : IO UInt32 := do
   if ← staleSplitParts then return 1
   let selected ← match selection? with
     | some files => pure files
     | none => selectedFiles pattern mentioning
   if selected.isEmpty then return 1
   withSetups selected do
+    if let some renames := scanFor? then prefetchScans selected renames
     let before ← if apply then selected.mapM fun (p : String) => return (p, ← IO.FS.readFile p) else pure #[]
     let status ← reportOutputs (← mapFilesParallel (← scanJobs) selected fun path => spawnSelf (childArgs path))
     return max status (← buildChanged before)
@@ -2636,7 +2667,8 @@ private def renameGlob (dbPath? : Option String) (pattern : String) (renames : A
     (apply : Bool) (inPattern? : Option Bool := none) : IO UInt32 := do
   let selected ← useSelection dbPath? pattern (renames.map (·.declName))
   if selected.isEmpty then return 1
-  let status ← forkPerFile pattern (selection? := some selected) (apply := apply) fun path =>
+  let status ← forkPerFile pattern (selection? := some selected) (apply := apply)
+      (scanFor? := some (renames.map namePair)) fun path =>
     #["rename-file", path] ++ renameArgs renames ++ (if apply then #["--apply"] else #[]) ++
       (match inPattern? with | some true => #["--patterns-only"] | some false => #["--terms-only"] | none => #[])
   if let some dbPath := dbPath? then
@@ -2698,11 +2730,11 @@ private def allErrors (output : IO.Process.Output) : String :=
 /-- Fork a staging child per file, swap every staged file in at once, and check with ONE capped
     repository build; any failure restores every file.  This is the shape a cross-file edit needs —
     no per-file check can pass while the change is half applied.  A child exits 3 to say its file is
-    not affected, which is not a failure. -/
+    not affected, which is not a failure.  `scanFor?` as in `forkPerFile`. -/
 private def stagedGlob (pattern description : String)
     (stage : String → String → IO IO.Process.Output)
     (apply : Bool) (mentioning : Array String := #[]) (selection? : Option (Array String) := none)
-    (buildGate : Bool := true) : IO UInt32 := do
+    (buildGate : Bool := true) (scanFor? : Option (Array (Name × Name)) := none) : IO UInt32 := do
   if ← staleSplitParts then return 1
   let selected ← match selection? with
     | some files => pure files
@@ -2710,7 +2742,9 @@ private def stagedGlob (pattern description : String)
   if selected.isEmpty then return 1
   let jobs ← scanJobs
   let started ← IO.monoMsNow
-  let outputs ← mapFilesParallel jobs selected fun path => stage path (stagePathFor path)
+  let outputs ← withSetups selected do
+    if let some renames := scanFor? then prefetchScans selected renames
+    mapFilesParallel jobs selected fun path => stage path (stagePathFor path)
   IO.println s!"staged {selected.size} file(s) on {jobs} worker(s) in {(← IO.monoMsNow) - started} ms"
   let mut staged : Array String := #[]
   let mut failed := false
@@ -2796,6 +2830,7 @@ private def renameDeclGlob (dbPath? : Option String) (pattern : String) (renames
   stagedGlob pattern s!"renamed {renameList renames}"
     (fun path stage => spawnSelf (#["rename-decl-stage", path, stage] ++ renameArgs renames)) apply
     (selection? := some (← useSelection dbPath? pattern (renames.map (·.declName))))
+    (scanFor? := some (renames.map namePair))
 
 /-! ## Collapsing a duplicate declaration
 
@@ -2950,6 +2985,7 @@ private def collapseGlob (pattern declName replacement : String) (dropCallArg? :
     (fun path stage => spawnSelf (#["collapse-stage", path, stage, declName, replacement, away] ++
       (dropCallArg?.map (#[toString ·])).getD #[])) apply
     (selection? := some (← useSelection (some dbPath) pattern #[declName]))
+    (scanFor? := some #[(parseName declName, parseName replacement)])
   warnSilentDependents dbPath declName
   return status
 
