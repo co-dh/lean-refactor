@@ -1789,15 +1789,18 @@ private def buildChanged (before : Array (String × String)) : IO UInt32 := do
     every step, and one file's failure no longer takes the run down.
     With `apply` each child writes its own file and builds nothing; the modules they changed are
     built here, once, after the last child (`buildChanged`), so the next command reads `.olean`s
-    of the sources as written. -/
+    of the sources as written.  `scanFor?` names the renames each child scans its file for, whose index
+    rows are read here first (`prefetchScans`). -/
 private def forkPerFile (pattern : String) (childArgs : String → Array String) (apply : Bool)
-    (mentioning : Array String := #[]) (selection? : Option (Array String) := none) : IO UInt32 := do
+    (mentioning : Array String := #[]) (selection? : Option (Array String) := none)
+    (scanFor? : Option (Array (Name × Name)) := none) : IO UInt32 := do
   if ← staleSplitParts then return 1
   let selected ← match selection? with
     | some files => pure files
     | none => selectedFiles pattern mentioning
   if selected.isEmpty then return 1
   withSetups selected do
+    if let some renames := scanFor? then prefetchScans selected renames
     let before ← if apply then selected.mapM fun (p : String) => return (p, ← IO.FS.readFile p) else pure #[]
     let status ← reportOutputs (← mapFilesParallel (← scanJobs) selected fun path => spawnSelf (childArgs path))
     return max status (← buildChanged before)
@@ -2663,7 +2666,8 @@ private def renameGlob (dbPath? : Option String) (pattern : String) (renames : A
     (apply : Bool) (inPattern? : Option Bool := none) : IO UInt32 := do
   let selected ← useSelection dbPath? pattern (renames.map (·.declName))
   if selected.isEmpty then return 1
-  let status ← forkPerFile pattern (selection? := some selected) (apply := apply) fun path =>
+  let status ← forkPerFile pattern (selection? := some selected) (apply := apply)
+      (scanFor? := some (renames.map namePair)) fun path =>
     #["rename-file", path] ++ renameArgs renames ++ (if apply then #["--apply"] else #[]) ++
       (match inPattern? with | some true => #["--patterns-only"] | some false => #["--terms-only"] | none => #[])
   if let some dbPath := dbPath? then
@@ -2725,11 +2729,11 @@ private def allErrors (output : IO.Process.Output) : String :=
 /-- Fork a staging child per file, swap every staged file in at once, and check with ONE capped
     repository build; any failure restores every file.  This is the shape a cross-file edit needs —
     no per-file check can pass while the change is half applied.  A child exits 3 to say its file is
-    not affected, which is not a failure. -/
+    not affected, which is not a failure.  `scanFor?` as in `forkPerFile`. -/
 private def stagedGlob (pattern description : String)
     (stage : String → String → IO IO.Process.Output)
     (apply : Bool) (mentioning : Array String := #[]) (selection? : Option (Array String) := none)
-    (buildGate : Bool := true) : IO UInt32 := do
+    (buildGate : Bool := true) (scanFor? : Option (Array (Name × Name)) := none) : IO UInt32 := do
   if ← staleSplitParts then return 1
   let selected ← match selection? with
     | some files => pure files
@@ -2737,7 +2741,9 @@ private def stagedGlob (pattern description : String)
   if selected.isEmpty then return 1
   let jobs ← scanJobs
   let started ← IO.monoMsNow
-  let outputs ← mapFilesParallel jobs selected fun path => stage path (stagePathFor path)
+  let outputs ← withSetups selected do
+    if let some renames := scanFor? then prefetchScans selected renames
+    mapFilesParallel jobs selected fun path => stage path (stagePathFor path)
   IO.println s!"staged {selected.size} file(s) on {jobs} worker(s) in {(← IO.monoMsNow) - started} ms"
   let mut staged : Array String := #[]
   let mut failed := false
@@ -2823,6 +2829,7 @@ private def renameDeclGlob (dbPath? : Option String) (pattern : String) (renames
   stagedGlob pattern s!"renamed {renameList renames}"
     (fun path stage => spawnSelf (#["rename-decl-stage", path, stage] ++ renameArgs renames)) apply
     (selection? := some (← useSelection dbPath? pattern (renames.map (·.declName))))
+    (scanFor? := some (renames.map namePair))
 
 /-! ## Collapsing a duplicate declaration
 
@@ -2977,6 +2984,7 @@ private def collapseGlob (pattern declName replacement : String) (dropCallArg? :
     (fun path stage => spawnSelf (#["collapse-stage", path, stage, declName, replacement, away] ++
       (dropCallArg?.map (#[toString ·])).getD #[])) apply
     (selection? := some (← useSelection (some dbPath) pattern #[declName]))
+    (scanFor? := some #[(parseName declName, parseName replacement)])
   warnSilentDependents dbPath declName
   return status
 

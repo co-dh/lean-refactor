@@ -253,11 +253,13 @@ public def withSetups {α : Type} (paths : Array String) (k : IO α) : IO α := 
         if let some parent := (moduleFile dir p).parent then IO.FS.createDirAll parent
         IO.FS.writeFile (moduleFile dir p) ((m.map toString).getD "")
       | .error _ => pure ()
-    let missing ← paths.filterM fun p => do match ← moduleNameOf? p with
-      | .ok m => return !(← (setupFile m.toName).pathExists) && !(← match outer with
-          | some d => return (← (preparedFile d p).pathExists) || (← (failedFile d p).pathExists)
-          | none => pure false)
-      | .error _ => pure false
+    -- One `return` per case: a `return` inside a nested action leaves the whole lambda, which once
+    -- answered "missing" for exactly the files the outer `withSetups` had prepared.
+    let missing ← paths.filterM fun p => do
+      let .ok m ← moduleNameOf? p | return false
+      if ← (setupFile m.toName).pathExists then return false
+      let some d := outer | return true
+      return !((← (preparedFile d p).pathExists) || (← (failedFile d p).pathExists))
     unless missing.isEmpty do
       let fail (p : String) (e : IO.Error) : IO Unit := do
         if let some parent := (failedFile dir p).parent then IO.FS.createDirAll parent
