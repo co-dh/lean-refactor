@@ -144,26 +144,44 @@ private def failedFile (dir : System.FilePath) (path : String) : System.FilePath
 /-- What `lake setup-file p` prints for each of `paths` (`Lake.setupServerModule`, the setup Lake hands
     the editor), computed in this process on the workspace already loaded: a `lake setup-file` per file
     loaded the workspace again (`git` per dependency) each time.  `checkNoBuild` because it neither
-    builds nor exits, where `runBuild` under `noBuild` exits the process on a stale target; a failure,
-    stale or not, is that file's, with its job's log and lake's report (captured, as it replays every
-    import's warnings).  Callers still stop on stale imports first (`noBuild`), which lake names. -/
+    builds nor exits, where `runBuild` under `noBuild` exits the process on a stale target.  A failure,
+    stale or not, is that file's, and names the targets lake registered as failed (caption, own error
+    entries) from a job queue of ours, which lake otherwise drains into its progress output, where
+    every import's warnings are replayed.  Callers still stop on stale imports first (`noBuild`),
+    which lake names; what reaches here is a stale target that is not an import (an extern lib). -/
 private def lakeSetups (paths : Array String) : IO (Array (Except String ModuleSetup)) := do
   let ws ← lakeWorkspace
   let cwd ← IO.currentDir
   let jobs ← IO.mkRef (#[] : Array (Lake.Job ModuleSetup))
-  let (report, ok) ← IO.FS.withIsolatedStreams <| ws.checkNoBuild do
+  -- lake's queue of registered jobs is what its monitor drains and prints; ours is read afterwards
+  let reg ← IO.mkRef (#[] : Array Lake.OpaqueJob)
+  let build : Lake.FetchM (Lake.Job Unit) := do
     let js ← paths.mapM fun (p : String) => do Lake.setupServerModule p (← IO.FS.realPath (cwd / p)) none
     jobs.set js
     return Lake.Job.mixArray js
+  let ok ← ws.checkNoBuild <| Lake.FetchM.ofFn fun fetch pkg? stack store ctx log =>
+    build.toFn fetch pkg? stack store {ctx with registeredJobs := reg} log
   let js ← jobs.get
   unless js.size == paths.size do
-    throw <| IO.userError s!"lake prepared {js.size} of {paths.size} setups ({", ".intercalate paths.toList}):\n{report}"
+    throw <| IO.userError s!"lake prepared {js.size} of {paths.size} setups ({", ".intercalate paths.toList})"
+  -- A failed job's state is its dependency's, copied by `bind`, so dependents repeat a target's error:
+  -- the failure is its error entries (or the rebuild it wanted), and the targets that failed with it
+  -- are listed under it, in registration order (dependencies first).
+  let mut failed : Array (String × Array String) := #[]
+  for j in ← reg.get do
+    if let .error _ s ← IO.wait j.task then
+      let errs := s.log.entries.filter (·.level == .error) |>.map (·.message)
+      let msg := if errs.isEmpty then "it would build a target that is not up to date" else "\n".intercalate errs.toList
+      match failed.findIdx? (·.1 == msg) with
+      | some i => failed := failed.modify i fun (m, cs) => (m, cs.push j.caption)
+      | none => failed := failed.push (msg, #[j.caption])
+  -- the first targets of a group are the ones the rest waited on; a long tail is counted, not listed
+  let why := "\n".intercalate <| failed.toList.map fun (m, cs) =>
+    s!"  {m}\n    (targets: {", ".intercalate (cs.toList.take 3)}{if cs.size > 3 then s!", and {cs.size - 3} more" else ""})"
   (paths.zip js).mapM fun (p, j) => do
     match ← j.wait with
     | .ok setup _ => return .ok setup
-    | .error _ s => return .error s!"{p}: lake's `setup-file` computation failed\
-        {if s.wantsRebuild then " (it would build a target that is not up to date)" else ""}:\n\
-        {if s.log.isEmpty then s!"lake's report{if ok then "" else " of the failed build"}:\n{report}" else toString s.log}"
+    | .error .. => return .error s!"{p}: lake's `setup-file` computation failed (build {if ok then "ok" else "failed"}):\n{why}"
 
 /-- The setup of a file no build wrote one for: the one the parent prepared, else (in the parent
     only) `lakeSetups`'. -/
