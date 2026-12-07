@@ -16,5 +16,156 @@
     "note": "Owner H 2026-12-05: fable designs first (doc/galois-design.zh.typ: concept, where it lives, search steps 1-2, hand probe), then run step 1 only. Index: no adjunction decl in rel, no Lake deps, 534 Iff theorems; le_ldiv_iff (Core/Div.lean:32) and Lang.ldivDen_iff (Den.lean:67) already restate one adjunction at two levels. Owner 2026-12-05: adjunction was only an example; fable rescoped to catalogue-free discovery (anti-unify statements + proof skeletons, premises name the structure), catalogue of known structures second. Design doc/generalise-design.zh.typ. Owner 2026-12-05: H (Galois le₁ le₂ l u, explicit relations), J (mechanism 1 shape/askel/dup --general first; Rel.Core structures chosen from its ranking). Embedding store open: D/E/F (lembed binary blocked by classifier).",
     "deps": [],
     "sha": null
+  },
+  {
+    "id": "TOOL-SHORTLIT",
+    "mark": "○",
+    "name": "短名 literal 列出",
+    "content": "rename/collapse leave a single-backtick literal that is not the full name (`old for N.old) untouched and silent; list every such literal whose last component is the renamed declaration as a named warning, so a later Unknown constant is never the first report. test-hiding.sh header case (4) awaits it.",
+    "what": "单反引号的短名 literal 现在被静默跳过；改为逐处列出警告。",
+    "deps": [],
+    "sha": ""
+  },
+  {
+    "id": "TOOL-ONECLIENT-2",
+    "mark": "●",
+    "name": "duckdb 进程降到 O(1)",
+    "content": "After TOOL-ONECLIENT a collapse preview still starts 86 duckdb clients (one per collapse-stage child, extensions loaded each time), and the direct spawnSelf sites (LeanRefactor.lean ~4802, ~5881) still load the lake workspace per child (3 git per dependency). The parent prefetches the rows each child needs and passes them in; the remaining spawnSelf sites read withSetups' module file. Target: process launches independent of file count.",
+    "what": "父进程预取每个子进程要的 index 行，子进程不再各开 duckdb；其余 spawnSelf 也读预先算好的 module 文件，不再各自加载 workspace。",
+    "deps": [
+      "TOOL-ONECLIENT"
+    ],
+    "sha": "8a874e6"
+  },
+  {
+    "id": "TOOL-COLLAPSE-STOP",
+    "mark": "○",
+    "name": "collapse 过期停止回归",
+    "content": "test-collapse fails on master 98818a2: the out-of-date case ends in an uncaught exception from refreshedIndex? instead of collapseGlob's `collapse stopped` message (log /data/tmp/lrt/test-collapse.sh.log); passed on lr-collapse alone, so a merge with lr-hiding/lr-oneclient changed the path.",
+    "what": "master 上 test-collapse 失败：index 过期时抛出未捕获异常，没打印 collapse stopped。",
+    "deps": [],
+    "sha": ""
+  },
+  {
+    "id": "TOOL-USES-GAPS",
+    "mark": "○",
+    "name": "index 漏掉的引用",
+    "content": "M15: the index missed fully-qualified uses inside default-argument tactics (autoParam, Rel/Lang/Laws/Map.lean Tm.dom_single etc.), and collapse refused dot-notation uses (`h.sum_zero_iff`) and `rename --uses-only` refuses a pair whose target already exists, which is every collapse-like pair. 2026-12-06 rel SCAN-DEL: Rel.Core.Rel.recip_union has 0 index uses, yet removing it breaks every rel_program (TestSetOrder:13, Prefix:13, ListFix:18 …): the rel_program elaborator reaches it by a name the index does not record, so a 0-use deletion candidate list is wrong.",
+    "what": "index 漏掉默认参数 tactic 里的完整名引用；collapse 拒绝点记法用法；rename --uses-only 拒绝目标已存在的对。",
+    "deps": [],
+    "sha": ""
+  },
+  {
+    "id": "IDX-SQL-NO-FRESHEN",
+    "mark": "✓",
+    "name": "查询不等 freshen",
+    "content": "idx-sql runs `lean-refactor freshen` before every query: on rel main it took 3m13s (19:00:15-19:03:28) for `select count(*)`; perf /data/tmp/perf/lake-1206-190015-1220217.data is 97% lean-refactor importing environments (lean_dec_ref_cold 17%, finalizeImport, ImportedModule.irData?). A query answers from the index as it is and names stale modules; refreshing is a separate step after a build. Same cause blocks the rel-index MCP tool: op decl on mathlib-dedup aborted 3x at its 120 s process timeout while freshen ran; that freshen (cap mdd-index) took 205 s, re-extracted all 475 modules (first run of the installed 98818a2 binary on that worktree) and exited 1 because Gates was edited since its last build.",
+    "what": "idx-sql 每次查询前都 freshen，rel 上 3 分 13 秒；查询应直接用现有 index，过期只报出来。",
+    "deps": [],
+    "sha": "27bc24d"
+  },
+  {
+    "id": "TOOL-DROPARG",
+    "mark": "○",
+    "name": "--drop-arg 只作用于应用",
+    "content": "collapse X Y --drop-arg N refuses every bare use of X (in a rw/simp list: \"the use is not the function of an application\") and every partial application with fewer explicit args (\"application has only 1 explicit argument(s)\"). A bare or partial use needs no argument dropped when the dropped arg is implicit in Y; the rule is: drop the arg at applications that supply it, rewrite the name alone elsewhere. Seen in M2: Rel.Core.Rel.comp_assoc -> Relation.comp_assoc, 20 files refused.",
+    "what": "collapse 的 --drop-arg 对裸名和参数不足的使用直接拒绝；改为只在提供了该参数的应用处删参数，其余处只换名。",
+    "deps": [],
+    "sha": ""
+  },
+  {
+    "id": "TOOL-STALE-ARTEFACT-MSG",
+    "mark": "○",
+    "name": "源文件已删的旧 olean 报错名不副实",
+    "content": "index refuses when .lake/build/lib/lean/<M>.* exists but <M>.lean is gone (seed from another branch), and its message says the source \"is not a `module`\". Name the actual state: artefacts without a source file, with the rm command for them.",
+    "what": "源文件已删但 olean 还在时，报错应直说并给出 rm 命令，而不是说“不是 module”。",
+    "deps": [],
+    "sha": ""
+  },
+  {
+    "id": "TOOL-CAP-PATH",
+    "mark": "✓",
+    "name": "安装版找不到 cap",
+    "content": "capPath (LeanRefactor.lean:607) climbs 4 parents from IO.appPath, which fits the dev layout <root>/.lake/build/bin/lean-refactor but not the installed <lib>/<sha>/libexec/lean-refactor, so every --apply verify fails: could not execute external process /home/dh/.local/lib/scripts/cap. Seen in rel REVIEW-FIX-A rename.",
+    "what": "安装版的 lean-refactor 按开发目录的层数找 cap，路径错了，所有 --apply 的验证 build 都失败。",
+    "deps": [],
+    "sha": "2daeeb8"
+  },
+  {
+    "id": "TOOL-ROLLBACK-EXC",
+    "mark": "○",
+    "name": "验证步骤抛异常时不回滚",
+    "content": "A transactional --apply restores sources only when the verify build exits non-zero; an exception thrown by the build step itself (e.g. cap not executable) escapes the transaction and leaves the edited files on disk (seen: Fix/B.lean, Fix/C.lean after the missing-cap run). Rollback must cover every way the verify step can fail.",
+    "what": "--apply 的验证 build 抛异常时，改过的文件留在磁盘上没恢复；回滚要覆盖所有失败方式。",
+    "deps": [],
+    "sha": ""
+  },
+  {
+    "id": "TOOL-TOKEN-RENAME",
+    "mark": "○",
+    "name": "token rename 按语法种类匹配",
+    "content": "rename of a notation token (∩ → ⊓) matches every ∩ atom in the parse tree whatever its syntax kind: M2-B preview listed 208 sites in 65 files, most of them rel_program DSL atoms that must stay (Rel/Programs/Prelude.lean:40). Earlier (M9) a token rename on Rel/Lang/Den.lean reported \"does not elaborate; restored\". The index also records no uses of Rel.Core.Rel.«term_∩_», so it cannot list the sites. Match only nodes whose kind is the renamed notation, and index notation uses.",
+    "what": "token rename 把 DSL 里的同形符号也算进去；只应改该 notation 的节点，index 也要记 notation 的用处。",
+    "deps": [],
+    "sha": ""
+  },
+  {
+    "id": "IDX-SQL-STALE-NOISE",
+    "mark": "○",
+    "name": "查询时 stale 检查输出整份 lake 日志",
+    "content": "2026-12-06 rel: `idx-sql \"select 1\"` printed 310 KB before its one-row answer: the stale check's lake output (replayed warnings of every module, `error: target is out-of-date` for Gates) goes to the caller's stdout. The query should print only the stale module names and the rebuild command; the lake log goes to a file named in the message.",
+    "what": "idx-sql 的 stale 检查把整份 lake 输出打到 stdout（一次 select 1 输出 310 KB）；只应列出过期模块和重建命令。",
+    "deps": [],
+    "sha": ""
+  },
+  {
+    "id": "QUACK-SANDBOX",
+    "mark": "✓",
+    "name": "Quack 服务在 sandbox 内可达",
+    "content": "Every sandboxed `lean-refactor index` / `idx-sql` / `make index` fails: the Quack server listens on localhost TCP outside the sandbox, and each sandboxed Bash command has its own network namespace, so the client cannot connect (rel make build index 2026-12-06: \"does not answer this process ... run this command outside the sandbox\"). Repeats on every index refresh from make. Fix: serve Quack on a unix socket under a path the sandbox can reach (allowUnixSockets), or have the sandboxed client fall back to opening the db read-only when no writer holds it; then drop the run-outside-the-sandbox rule from rel CLAUDE.md.",
+    "what": "Quack 服务只监听 localhost TCP，sandbox 里的命令各有独立网络，连不上；客户端经 sandbox 代理用 socat CONNECT 中转。",
+    "note": "2026-12-06: unix socket impossible (Quack is HTTP only; sandbox blocks AF_UNIX). Built socat CONNECT relay through the sandbox proxy (branch quack-sandbox, ESRCH regression fixed e30461f), merged to master 7b53888 and installed; test-quack-nostart + test-quack-relay pass. Open: owner adds sandbox.network.allowedDomains [\"localhost\"], then a sandboxed `lean-refactor -C rel index` and `idx-sql \"select 1\"` confirm; then drop the run-outside-the-sandbox rule from rel CLAUDE.md.",
+    "deps": [],
+    "sha": "7b53888"
+  },
+  {
+    "id": "QUACK-SANDBOX-START",
+    "mark": "✓",
+    "name": "sandbox 内启动的 Quack 服务随命令消失",
+    "content": "A Quack server STARTED by a sandboxed command lives in that command's private network/pid namespace and is unreachable (and dead) for every later command, yet its `.quack` file stays and later clients take it as live: worktree agent-a18cb483 `.quack` named port 57387, lock `pid 98` (a sandbox pid); `collapse --apply` then failed 'the proxy 127.0.0.1:3128 does not tunnel to localhost:57387'. The main repo works only because its server (pid 79775) was started outside the sandbox. Every agent worktree hits this on its first lean-refactor call. Fix in general: a server is never started inside a sandbox namespace (detect it, and start it through something that runs on the host, or stop naming the command that starts it), and a `.quack` whose server does not answer through the relay is recognised as stale, never as live.",
+    "what": "sandbox 中的命令启动的 Quack 服务只活在该命令自己的网络空间里，后续命令连不上；worktree 里第一次调用 lean-refactor 就会遇到。",
+    "note": "2026-12-07: found by SCAN-DEL-3 (rel); blocks every worktree collapse/rename --apply. 2026-12-07 ✓ ef472b4 (8492474, 02c7256): a server starts only in the host pid namespace pid:[4026531836]; elsewhere the client fails naming `<dir>/idx-sql --no-refresh --db <db> \"select 1\"`, to be run alone so sandbox.excludedCommands runs it on the host (no host-start route exists from inside: the pid ns dies with the command, systemd-run --user is EPERM). A stale `.quack` is reported with its path, port and pid. Proxy CONNECT 5xx (502 measured) = no listener; only a 4xx (403 blocked-by-allowlist) blames allowedDomains. Test: scripts/test-quack-sandbox.sh.",
+    "deps": [
+      "QUACK-SANDBOX"
+    ],
+    "sha": "ef472b4"
+  },
+  {
+    "id": "TEST-COLLAPSE-EDITED",
+    "mark": "●",
+    "name": "test-collapse: edited-module case throws instead of stopping",
+    "content": "scripts/test-collapse.sh fails on its last case (a module edited since its build) at e30461f and at 8a874e6 alike: `refreshedIndex (strict := true)` raises an uncaught exception from `reportUnbuilt` (LeanRefactor/Index.lean) instead of collapseGlob printing `collapse stopped` and the `lake build` line. Make the strict refresh failure reach collapse as its named stop.",
+    "deps": [],
+    "sha": "e64c8bb"
+  },
+  {
+    "id": "TOOL-SETUPFILE",
+    "mark": "●",
+    "name": "lake setup-file per unbuilt file still scales with file count",
+    "content": "Remainder of TOOL-ONECLIENT-2 (8a874e6): a collapse preview on rel still runs one `lake setup-file` per file no lake target builds, about 27 git calls each (measured: 7 lake / 136 git on 5 files, 14 lake / 325 git on 56 files; /data/tmp/oc2/). The cost lives in `Elaborate.withSetups`. Target: process launches independent of file count, e.g. one setup for all such files sharing a package.",
+    "deps": [
+      "TOOL-ONECLIENT-2"
+    ],
+    "sha": "bf0213d"
+  },
+  {
+    "id": "SETUP-ERR-SIZE",
+    "mark": "○",
+    "name": "in-process setup failure message can carry lake whole report",
+    "content": "After TOOL-SETUPFILE (bf0213d), `lakeSetups` captures Lake progress with IO.FS.withIsolatedStreams; when a failing file job log is empty, its message carries the whole captured report (about 800 KB of replayed import warnings on rel). Also unexercised: a stale non-import target (extern lib, dynlib) now reports `it would build a target that is not up to date` per file. Make a failure name the file and the failing target only, and test both paths.",
+    "deps": [
+      "TOOL-SETUPFILE"
+    ],
+    "sha": ""
   }
 ]
