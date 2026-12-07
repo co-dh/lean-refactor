@@ -503,18 +503,21 @@ public def startRelay (port : Nat) : IO (Nat × Option (IO.Process.Child ⟨.pip
   let mut last := ""
   for i in [0:16] do
     let lp := 20000 + (pid.toNat * 7 + i * 131) % 40000
-    let auth := proxy.auth.elim "" (s!",proxyauth={·}")
+    let authOpt := proxy.auth.elim "" fun a => ",proxyauth=" ++ a
+    let target := s!"PROXY:{proxy.host}:localhost:{port},proxyport={proxy.port}" ++ authOpt
     -- `sh` ends socat when its stdin closes (`stopRelay`, or this process dying): `Child.kill` is SIGKILL and would orphan it
-    let child ← IO.Process.spawn { cmd := "sh", args := #["-c", "socat \"$@\" & p=$!; { read -r _; kill $p; } & wait $p", "relay",
-      s!"TCP-LISTEN:{lp},bind=127.0.0.1,reuseaddr,fork", s!"PROXY:{proxy.host}:localhost:{port},proxyport={proxy.port}{auth}"],
-      stdin := .piped, stdout := .null, stderr := .piped }
+    let script := "exec 3<&0; socat \"$@\" 3<&- & p=$!; { read -r _ <&3; kill $p; } & wait $p"
+    let args := #["-c", script, "relay", s!"TCP-LISTEN:{lp},bind=127.0.0.1,reuseaddr,fork", target]
+    let child ← IO.Process.spawn { cmd := "sh", args, stdin := .piped, stdout := .null, stderr := .piped }
     let mut up := false
+    let mut exited : Option UInt32 := none  -- `tryWait` reaps: ask once per exit
     for _ in [0:150] do
-      if (← child.tryWait).isSome then break
+      exited ← child.tryWait
+      if exited.isSome then break
       if ← answers lp then up := true; break
       IO.sleep 20
     if up then return (lp, some child)
-    if let some rc ← child.tryWait then
+    if let some rc := exited then
       last := s!"socat exit {rc}: {(← child.stderr.readToEnd).trimAscii}"
       continue
     stopRelay child
