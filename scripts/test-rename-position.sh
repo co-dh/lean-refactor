@@ -15,7 +15,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/rename-position"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 original=$(cat Fix/Use.lean)
 terms=$("$root/scripts/lean-refactor" rename Shape.gen Shape.mk1 --terms-only --no-index --in Fix/Use.lean)
 echo "$terms"

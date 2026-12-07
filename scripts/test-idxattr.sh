@@ -30,7 +30,7 @@ trap cleanup EXIT
 cp -r "$root/scripts/fixtures/idxattr"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 started=1
 "$root/scripts/lean-refactor" index --full >/dev/null
 q() { "$root/scripts/idx-sql" --list "$1"; }

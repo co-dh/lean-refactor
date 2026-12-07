@@ -8,10 +8,10 @@ open Lean
 
 namespace LeanRefactor.Graph
 
-/-- The viewer, still holding the `__REPO__` and `__GRAPH_DATA__` markers, read at RUN time from the
-    tool's own checkout.  Not `include_str`: nothing traces that input, so every edit to the page
-    after the first built "successfully" while the binary kept serving the old one. -/
-private def page : IO String := do IO.FS.readFile (← Db.toolFile ("LeanRefactor" / "viz.html"))
+/-- The viewer, still holding the `__REPO__` and `__GRAPH_DATA__` markers, compiled into the binary so
+    `graph` reads no file at run time.  `include_str` alone is traced by nothing; lakefile.toml's
+    `input_file` `viz`, which the library `needs`, is what rebuilds this module when the page changes. -/
+private def page : String := include_str "viz.html"
 
 /-- A JSON string cell.  `<` is escaped: the data is inlined in a `<script>` element, and the HTML
     parser ends that element at the first `</script` however deep inside a string literal it sits. -/
@@ -65,7 +65,7 @@ public def write (dbPath outPath repo : String) : IO (Nat × Nat × Nat) := do
   let dir := (System.FilePath.mk outPath).parent.getD "."
   let side (what : String) : IO (Array String) :=
     sidecar (dir / ("refactor-graph-" ++ what ++ ".tsv"))
-  let (before, after) ← match ((← page).replace "__REPO__" repo).splitOn "__GRAPH_DATA__" with
+  let (before, after) ← match (page.replace "__REPO__" repo).splitOn "__GRAPH_DATA__" with
     | [before, after] => pure (before, after)
     | _ => throw <| IO.userError "LeanRefactor/viz.html no longer holds exactly one __GRAPH_DATA__"
   IO.FS.withFile outPath .write fun h => do

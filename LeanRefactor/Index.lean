@@ -182,15 +182,15 @@ private def recordHashesSql (modules : Array Module) : String :=
 private def oomPanic : String := "INTERNAL PANIC: out of memory"
 
 /-- Why a `syntax-rows` child that exited nonzero produced no rows, naming the memory cap when the
-    runtime ran out of memory under it.  `scripts/cap` exports `CAP_MEM_MB`, the limit it set. -/
+    runtime ran out of memory under it.  `cap` exports `CAP_MEM_MB`, the limit it set. -/
 private def childCause (o : IO.Process.Output) : IO String := do
   let code := if o.exitCode > 128 then s!"was killed by signal {o.exitCode - 128}" else s!"exited {o.exitCode}"
   unless (o.stderr.splitOn "\n").any (·.trimAscii.toString == oomPanic) do
     return s!"the `syntax-rows` child {code}; its stderr is above"
   match ← IO.getEnv "CAP_MEM_MB" with
-  | some mb => return s!"the `syntax-rows` child ran out of memory under scripts/cap's address-space \
+  | some mb => return s!"the `syntax-rows` child ran out of memory under cap's address-space \
       limit of {mb} MB (`ulimit -v`); raise it: `CAP_MEM_MB=<more than {mb}> lean-refactor index`"
-  | none => return s!"the `syntax-rows` child ran out of memory with no scripts/cap limit in effect \
+  | none => return s!"the `syntax-rows` child ran out of memory with no cap limit in effect \
       (CAP_MEM_MB unset): the machine's memory or an outer `ulimit -v` was exhausted"
 
 /-- A build directory outlives the sources that produced it: renaming `Fredy` to `Freyd` left 583

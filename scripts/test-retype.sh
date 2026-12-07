@@ -19,7 +19,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/retype"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix.Base
+cap lake build -q Fix.Base
 original=$(cat Fix/Use.lean)
 preview=$("$root/scripts/lean-refactor" retype Nat USize)
 echo "$preview"

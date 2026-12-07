@@ -14,7 +14,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/retype-red"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix.Red
+cap lake build -q Fix.Red
 cp Fix/Red.broken Fix/Red.lean
 original=$(cat Fix/Imp.lean)
 set +e

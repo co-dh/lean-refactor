@@ -14,7 +14,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/rename-builds"/. "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 snapshot() { find .lake/build -type f ! -name 'refactor-index*' ! -name '*.nobuild' -printf '%P %T@ %s\n' | sort; }
 fail=0
 check() {
@@ -33,7 +33,7 @@ out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only --apply --
 echo "$out"
 check "$out" 'built the 2 module(s) the edit changed'
 check "$(cat Fix/B.lean)" 'def f : Nat := N.meet 1 2'
-"$root/scripts/cap" lake build --no-build Fix || { echo "test-rename-builds: --apply left Fix unbuilt"; fail=1; }
+cap lake build --no-build Fix || { echo "test-rename-builds: --apply left Fix unbuilt"; fail=1; }
 
 out=$("$root/scripts/lean-refactor" rename N.meet N.inter --uses-only --apply --in 'Fix/**.lean' 2>&1) || { echo "$out"; echo "test-rename-builds: the second --apply exited $?"; exit 1; }
 echo "$out"
@@ -62,7 +62,7 @@ if out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only --in 'g
 fi
 echo "$out"
 check "$out" 'gates/Gates.lean: no .lake/build/lib/lean/Gates.ilean: Gates did not build'
-"$root/scripts/cap" lake build -q gates
+cap lake build -q gates
 out=$("$root/scripts/lean-refactor" rename N.inter N.meet --uses-only --in 'gates/**.lean' 2>&1) || { echo "$out"; echo "test-rename-builds: the preview over the built exe root exited $?"; exit 1; }
 echo "$out"
 check "$out" 'gates/Gates.lean:3: "N.inter" -> "N.meet"'

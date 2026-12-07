@@ -15,7 +15,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/notate"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 d=Fix.Alg.PowerAllegory.powerObj
 # Without `--in`: `Fix/Other.lean` spells `powerObj` but cannot see `d`, so it is no candidate.
 whole=$("$root/scripts/lean-refactor" notate $d --form 'P[$0]')

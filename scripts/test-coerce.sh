@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/coerce"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix.Base
+cap lake build -q Fix.Base
 conv='Nat USize Nat.toUSize USize Nat USize.toNat'
 original=$(cat Fix/Use.lean)
 preview=$("$root/scripts/lean-refactor" coerce $conv)

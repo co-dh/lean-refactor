@@ -19,19 +19,6 @@ public def buildDir : String := ".lake/build/lib/lean"
 public def irDir : String := ".lake/build/ir"
 public def indexPath : String := ".lake/build/refactor-index.duckdb"
 
-/-- A file the TOOL ships (`scripts/cap`, `LeanRefactor/viz.html`): `rel` under the nearest ancestor of the binary that
-    holds it, so the checkout (`.lake/build/bin/…`) and scripts/install's `<sha>/libexec/…` answer one lookup. -/
-public def toolFile (rel : System.FilePath) : IO System.FilePath := do
-  let exe ← IO.appPath
-  let mut tried := #[]
-  let mut dir := exe.parent
-  while let some d := dir do
-    if ← (d / rel).pathExists then return d / rel
-    tried := tried.push (d / rel).toString
-    dir := d.parent.filter (· != d)
-  throw <| IO.userError s!"{rel}: not found above the lean-refactor binary {exe}; tried {tried}. \
-    In a checkout, restore it there; for an installed copy, rerun scripts/install from a master checkout."
-
 /-- Where the current lake package sits in its repository.  `root` is the repository root (absolute),
     `pkg` this package relative to it (`none` at the root).  The repository has ONE index, at
     `root / indexPath`, whichever package a command runs in; the sources in it are root-relative. -/

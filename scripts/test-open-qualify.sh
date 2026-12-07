@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/open-qualify"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Q
+cap lake build -q Q
 
 fail=0
 check() {

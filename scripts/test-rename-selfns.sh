@@ -20,7 +20,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/rename-selfns"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Self
+cap lake build -q Self
 
 fail=0
 check() {

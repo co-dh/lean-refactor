@@ -22,7 +22,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$fixture"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q
+cap lake build -q
 "$root/scripts/lean-refactor" index --full >/dev/null
 out=$("$root/scripts/lean-refactor" inspect Fix.CL.foo)
 echo "$out"

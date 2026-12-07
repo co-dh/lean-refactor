@@ -14,7 +14,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/insert-ctor"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Ctor
+cap lake build -q Ctor
 sed -i 's/^  enc : Enc$/  enc : Enc\n  d : Nat := 7/' Ctor/Base.lean
 "$root/scripts/lean-refactor" insert-arg Ctor.Col.mk 4 9 --in 'Ctor/*.lean' --apply
 base=$(cat Ctor/Base.lean); use=$(cat Ctor/Use.lean)

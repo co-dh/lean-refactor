@@ -7,7 +7,7 @@ namespace LeanRefactor.Fork
 
 /-- How many child scans run at once.
 
-    A scan is a full Lean elaboration, and `scripts/cap`'s rlimit is PER PROCESS, so it does not
+    A scan is a full Lean elaboration, and `cap`'s rlimit is PER PROCESS, so it does not
     bound the aggregate of a parallel driver — keeping the total within the machine is this number's
     job.  Measured over the 171 scans of `rename-decl --glob 'Freyd/*.lean' Cat.assoc …`, against
     24 cores and 32 GB: 6 workers 73.7 s, 12 workers 52.3 s, 20 workers 48.9 s, with available

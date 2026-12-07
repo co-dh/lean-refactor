@@ -18,7 +18,7 @@ fresh() {
   rm -rf "$1"; mkdir -p "$1"
   cp -r "$root/scripts/fixtures/hiding"/. "$1"/
   cp "$root/lean-toolchain" "$1"/
-  (cd "$1" && "$root/scripts/cap" lake build -q Fix)
+  (cd "$1" && cap lake build -q Fix)
 }
 base=$(mktemp -d)
 trap 'rm -rf "$base"' EXIT

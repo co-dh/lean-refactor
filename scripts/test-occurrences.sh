@@ -17,7 +17,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/occurrences"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 "$root/scripts/lean-refactor" rename Fix.Q Fix.Qbook --apply
 "$root/scripts/lean-refactor" remove-arg Fix.cost 1 --syntax --in Fix/Use.lean --apply
 base=$(cat Fix/Base.lean); use=$(cat Fix/Use.lean)

@@ -26,7 +26,7 @@ cleanup() {
 trap cleanup EXIT
 cp -r "$root/scripts/fixtures/rename-rows"/. "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Repro
+cap lake build -q Repro
 started=1
 "$root/scripts/lean-refactor" index --full >/dev/null
 q() { "$root/scripts/idx-sql" --list "$1"; }

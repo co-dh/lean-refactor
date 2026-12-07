@@ -31,7 +31,7 @@ fresh() {
   cp -r "$root/scripts/fixtures/collapse"/. "$work"/
   cp "$root/lean-toolchain" "$work"/
   cd "$work"
-  "$root/scripts/cap" lake build -q Fix
+  cap lake build -q Fix
 }
 trap 'rm -rf "$work"' EXIT
 

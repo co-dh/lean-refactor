@@ -30,7 +30,7 @@ is a target of its own: `lean-refactor -C sub <op> …` runs there, as `git -C` 
 database at the repository root (the outermost lakefile below the git top level), and a query from `sub`
 gets its source paths relative to `sub`. Run from the parent, a
 selection never takes a file of a nested package (its imports resolve through `sub/.lake`, not the parent's):
-the run skips it and names `-C sub` for it. Every build the tool starts runs under `scripts/cap`, whose limit
+the run skips it and names `-C sub` for it. Every build the tool starts runs under `cap` (found on PATH), whose limit
 is `CAP_MEM_MB` from the environment (default 12288): a package that needs more says so on the command line,
 `CAP_MEM_MB=20480 lean-refactor -C sub …`.
 

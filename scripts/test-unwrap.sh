@@ -19,9 +19,9 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/unwrap"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 cp Base.total Fix/Base.lean
-"$root/scripts/cap" lake build -q Fix.Base
+cap lake build -q Fix.Base
 original=$(cat Fix/Use.lean)
 preview=$("$root/scripts/lean-refactor" unwrap Fix.Ops.step --in Fix/Use.lean)
 echo "$preview"

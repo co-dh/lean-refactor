@@ -15,7 +15,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/move-decl"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 out=$("$root/scripts/lean-refactor" move-decl Fix/Moved.lean Fix.Pt Fix.Pt.sw Fix.instInhabitedPt --apply)
 echo "$out"
 base=$(cat Fix/Base.lean); moved=$(cat Fix/Moved.lean); use=$(cat Fix/Use.lean)

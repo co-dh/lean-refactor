@@ -600,11 +600,16 @@ private def verifiedEdits (env : Environment) (path source : String) (edits : Ar
     if ← elaboratesCleanly env path (applyEdits source candidate) then kept := candidate
   pure kept
 
-/-- Where `cap` is: beside the TOOL, not beside the repository being edited.  The binary runs with
-    the target repository as its working directory -- that is what lets it read the target's
-    `.ilean` files -- so a relative `./scripts/cap` looked for it in the wrong tree and every
-    transactional edit failed its build gate with "could not execute external process". -/
-private def capPath : IO String := return (← Db.toolFile ("scripts" / "cap")).toString
+/-- `cap <args>`, the installed command found on `PATH` like any other.  A spawn that cannot exec
+    comes back as a failed `Output`, not an exception, so a failure with no `cap` on `PATH` gets the
+    fix appended and every caller's restore-and-report path still runs. -/
+private def capped (args : Array String) : IO IO.Process.Output := do
+  let o ← IO.Process.output { cmd := "cap", args }
+  if o.exitCode == 0 then return o
+  let path := System.SearchPath.parse ((← IO.getEnv "PATH").getD "")
+  if ← path.anyM fun d => (d / "cap").pathExists then return o
+  return { o with stderr := o.stderr ++ s!"`cap` is not on PATH ({path}); cc-guard's `make install` puts it in \
+    ~/.local/bin, add that directory to PATH\n" }
 
 /-- Elaborating ONE file has to load the precompiled dynlibs and plugins its imports need itself:
     `lake build` passes them, `lake env lean <file>` does not, so every `@[extern]` in the cone fails
@@ -621,7 +626,7 @@ private def leanArgs (path : String) : IO (Array String) := do
     package has four lib roots (`Freyd`, `AOP`, `leet`, `rel`) plus `diag`, and `lake build Freyd`
     builds one of them — a rename that broke `diag` was reported as "build passed". -/
 private def repositoryBuild : IO IO.Process.Output := do
-  IO.Process.output { cmd := ← capPath, args := #["lake", "build"] }
+  capped #["lake", "build"]
 
 /-- Put a rejected edit's build artefacts back with its source.  `lake build` writes the `.olean` of
     every file it compiled BEFORE the one that failed, so restoring the source alone leaves a tree
@@ -635,7 +640,7 @@ private def restoreAfterBuild (path source : String) : IO Unit := do
     elaborates and the capped repository build passes.  `action` names the edit in every message. -/
 private def gatedWrite (path source updated action : String) : IO UInt32 := do
   IO.FS.writeFile path updated
-  let check ← IO.Process.output { cmd := ← capPath, args := ← leanArgs path }
+  let check ← capped (← leanArgs path)
   unless check.exitCode == 0 do
     IO.FS.writeFile path source
     unless check.stdout.isEmpty do IO.eprintln check.stdout
@@ -981,8 +986,7 @@ private def moveDeclaration (sourcePath declName targetPath : String) (apply : B
     IO.FS.writeFile targetPath target; IO.FS.writeFile sourcePath source
   -- The declaration may have leaned on `variable`s of the section it is leaving, or on dependencies
   -- the target cannot reach; both surface here, in one cheap elaboration, before any build.
-  let targetCheck ← IO.Process.output {
-    cmd := ← capPath, args := ← leanArgs targetPath }
+  let targetCheck ← capped (← leanArgs targetPath)
   unless targetCheck.exitCode == 0 do
     restore
     unless targetCheck.stdout.isEmpty do IO.eprintln targetCheck.stdout
@@ -1739,13 +1743,13 @@ private def buildChanged (before : Array (String × String)) : IO UInt32 := do
     return if (← Elaborate.setupOf p m.toName).package?.isSome then some m else none
   if mods.isEmpty then return 0
   let args := #["lake", "build"] ++ mods
-  let build ← IO.Process.output { cmd := ← capPath, args }
+  let build ← capped args
   if build.exitCode == 0 then
     IO.println s!"built the {mods.size} module(s) the edit changed: `{" ".intercalate args.toList}`"
     return 0
   IO.eprint build.stdout; IO.eprint build.stderr
   for (p, s) in changed do IO.FS.writeFile p s
-  let again ← IO.Process.output { cmd := ← capPath, args }
+  let again ← capped args
   IO.eprintln s!"`{" ".intercalate args.toList}` failed after the edit; restored {changed.size} file(s)\
     {if again.exitCode == 0 then "" else s!", and the restored sources do not build either (exit {again.exitCode}):\n{again.stdout}{again.stderr}"}"
   return 1
@@ -2269,7 +2273,7 @@ private def moveDecls (pairs : Array (String × String)) (apply : Bool) : IO UIn
   for (path, text, edits) in importers do IO.FS.writeFile path (applyEdits text edits)
   IO.println s!"moved {cuts.size} declaration(s); building {dests.toList} and then the capped repository..."
   (← IO.getStdout).flush
-  let destBuild ← IO.Process.output { cmd := ← capPath, args := #["lake", "build"] ++ dests }
+  let destBuild ← capped (#["lake", "build"] ++ dests)
   let build ← if destBuild.exitCode == 0 then repositoryBuild else pure destBuild
   if build.exitCode == 0 then IO.println "destination and whole-repository builds passed after the move"; return 0
   IO.FS.writeFile sourcePath source
@@ -3936,11 +3940,10 @@ private def coerceGlob (stage pattern : String) (args : Array String) (apply : B
     let why := if apply then "does not build" else "is not up to date"
     let need := (ready.flatMap (built[·]!)).toList.eraseDups.toArray
     unless need.isEmpty do
-      let b ← IO.Process.output { cmd := ← capPath, args := build ++ need.map toString }
+      let b ← capped (build ++ need.map toString)
       if b.exitCode != 0 then
         IO.eprint b.stdout; IO.eprint b.stderr
-        let red ← need.filterM fun m => return (← IO.Process.output
-          { cmd := ← capPath, args := build.push m.toString }).exitCode != 0
+        let red ← need.filterM fun m => return (← capped (build.push m.toString)).exitCode != 0
         for i in ready do
           for m in built[i]!.filter red.contains do IO.eprintln s!"{files[i]!}: imports {m}, which {why}"
         IO.eprintln s!"stopped: {", ".intercalate (red.map toString).toList} {why}; fix it \
@@ -3961,7 +3964,7 @@ private def coerceGlob (stage pattern : String) (args : Array String) (apply : B
     unless apply do continue
     for i in ready do
       unless settled[i]! == some true do continue
-      let b ← IO.Process.output { cmd := ← capPath, args := #["lake", "build", mods[i]!] }
+      let b ← capped #["lake", "build", mods[i]!]
       if b.exitCode != 0 then
         IO.eprint b.stdout; IO.eprint b.stderr
         IO.eprintln s!"{files[i]!}: `lake build {mods[i]!}` failed after the rewrite; its importers wait"

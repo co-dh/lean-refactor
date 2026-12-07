@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/rename"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 out=$("$root/scripts/lean-refactor" rename Fix.Alg.PowerAllegory.powerObj Fix.Alg.PowerAllegory.P --apply)
 echo "$out"
 base=$(cat Fix/Base.lean); use=$(cat Fix/Use.lean); short=$(cat Fix/Short.lean); macro=$(cat Fix/Macro.lean)

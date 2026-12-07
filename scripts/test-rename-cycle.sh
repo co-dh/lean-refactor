@@ -18,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/rename-cycle"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Cyc
+cap lake build -q Cyc
 
 fail=0
 check() {

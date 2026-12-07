@@ -26,7 +26,7 @@ trap cleanup EXIT
 cp -r "$root/scripts/fixtures/idxattr"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 started=1
 "$root/scripts/lean-refactor" index --full >/dev/null
 q() { "$root/scripts/idx-sql" --no-refresh --list "$1"; }
@@ -46,7 +46,7 @@ stale() { "$root/scripts/lean-refactor" stale > "$work/out" 2> "$work/stale.err"
 stale
 check "current index" "$(cat "$work/out")" ""
 echo "def Fix.touched : Nat := 1" >> Fix/Attr.lean
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 stale
 has "rebuilt module" "^stale Fix.Attr$" "$work/out"
 "$root/scripts/idx-sql" --list "select count(*) from decl_info" > "$work/rows" 2> "$work/err"

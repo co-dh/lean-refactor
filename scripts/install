@@ -1,8 +1,7 @@
 #!/bin/sh
 # install — build the tool at the CURRENT commit of this checkout and install a self-contained copy:
 #
-#   ~/.local/lib/lean-refactor/<sha>/{bin/lean-refactor, bin/idx-sql, libexec/lean-refactor, VERSION,
-#                                     scripts/cap, LeanRefactor/viz.html}
+#   ~/.local/lib/lean-refactor/<sha>/{bin/lean-refactor, bin/idx-sql, libexec/lean-refactor, VERSION}
 #   ~/.local/lib/lean-refactor/current -> <sha>
 #   ~/.local/bin/{lean-refactor,idx-sql} -> ~/.local/lib/lean-refactor/current/bin/…
 #
@@ -12,9 +11,9 @@
 #
 # SELF-CONTAINED: `ldd` of the binary lists libc/libm/libpthread/libdl/librt only (Lean is linked in), it reads no
 # oleans of its own (the TARGET's `.ilean`/oleans come from `lake env`), and its re-exec children (`forkPerFile`,
-# `serve`) run `IO.appPath`, which is the real file under <sha>/libexec. The files it reads at run time (`Db.toolFile`:
-# scripts/cap, LeanRefactor/viz.html) sit at the same paths under <sha> as in the checkout; cap stays a symlink to the
-# one copy in cc-guard.
+# `serve`) run `IO.appPath`, which is the real file under <sha>/libexec. It reads no file of its own at run time: the
+# graph page (LeanRefactor/viz.html) is compiled in by `include_str`, and `cap` is an installed command (cc-guard's
+# `make install` puts it in ~/.local/bin) that the binary and both scripts run by name from PATH, like `lake` and `git`.
 #
 # ATOMIC: the new <sha> dir is written under a hidden name, renamed into place, then each symlink is replaced by
 # `mv -T` of a fresh one; a run in progress keeps the binary it exec'd (its dir is never touched). Old <sha> dirs stay;
@@ -31,7 +30,8 @@ branch=$(git symbolic-ref --short -q HEAD || echo "(detached HEAD)")
 dirty=$(git status --porcelain)
 [ -z "$dirty" ] || { echo "install: $root has uncommitted changes; commit or stash them first:" >&2; echo "$dirty" >&2; exit 1; }
 sha=$(git rev-parse HEAD)
-./scripts/cap lake build -q || { echo "install: lake build failed in $root at $sha" >&2; exit 1; }
+command -v cap >/dev/null || { echo "install: \`cap\` is not on PATH ($PATH); cc-guard's \`make install\` puts it in ~/.local/bin, add that directory to PATH" >&2; exit 1; }
+cap lake build -q || { echo "install: lake build failed in $root at $sha" >&2; exit 1; }
 [ "$(git rev-parse HEAD)" = "$sha" ] && [ -z "$(git status --porcelain)" ] || { echo "install: $root changed during the build" >&2; exit 1; }
 
 mkdir -p "$lib" "$links"
@@ -39,10 +39,8 @@ dest=$lib/$sha
 if [ ! -d "$dest" ]; then
   new=$lib/.new-$sha.$$
   rm -rf "$new"
-  mkdir -p "$new/bin" "$new/libexec" "$new/scripts" "$new/LeanRefactor"
+  mkdir -p "$new/bin" "$new/libexec"
   cp .lake/build/bin/lean-refactor "$new/libexec/lean-refactor"
-  cp -P scripts/cap "$new/scripts/cap"
-  cp LeanRefactor/viz.html "$new/LeanRefactor/viz.html"
   cp scripts/lean-refactor scripts/idx-sql "$new/bin/"
   echo "$sha" > "$new/VERSION"
   mv -T "$new" "$dest"

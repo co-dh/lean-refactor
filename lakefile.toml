@@ -12,9 +12,16 @@ moreLinkArgs = ["-Wl,--build-id"]
 pp.unicode.fun = true
 relaxedAutoImplicit = false
 
+# the graph page `include_str`s it; `needs` puts it in the library's trace, which `include_str` alone is not
+[[input_file]]
+name = "viz"
+path = "LeanRefactor/viz.html"
+text = true
+
 [[lean_lib]]
 name = "LeanRefactor"    # glob so a new LeanRefactor/*.lean is built even before the exe imports it
 globs = ["LeanRefactor.+"]
+needs = ["viz"]
 
 [[lean_exe]]
 name = "lean-refactor"

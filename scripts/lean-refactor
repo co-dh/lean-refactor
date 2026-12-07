@@ -11,8 +11,9 @@
 #
 # `cap` bounds address space: belt to `claimElaboration`'s braces (LeanRefactor.lean), which catches
 # the KNOWN way to accumulate Lean `Environment`s — looping over files in one process — but not a
-# runaway that is not a file loop. See the measurements in scripts/cap. Its limit is `CAP_MEM_MB` from
-# the environment, inherited by every build the tool starts, so a package that needs more sets it.
+# runaway that is not a file loop. See the measurements in cc-guard's bin/cap. Its limit is `CAP_MEM_MB` from
+# the environment, inherited by every build the tool starts, so a package that needs more sets it. `cap` is an
+# installed command found on PATH, as the binary finds it too; nothing ships a copy beside the tool.
 #
 # Build on EVERY invocation, not just when the binary is missing: the workflow for a refactor the tool
 # cannot yet express is "improve the tool, then use the new operation", and a stale binary makes that
@@ -33,11 +34,14 @@ if [ -x "$root/libexec/lean-refactor" ]; then
 else
   exe=$root/.lake/build/bin/lean-refactor; version="$(git -C "$root" rev-parse HEAD)-dev"; build=true
 fi
-cap=$root/scripts/cap
-case "${1:-}" in
-  --version) echo "$version"; exit 0 ;;
-  --binary) if $build; then (cd "$root" && "$cap" lake build -q >&2) || exit 1; fi; echo "$exe"; exit 0 ;;
-esac
+case "${1:-}" in --version) echo "$version"; exit 0 ;; esac
+command -v cap >/dev/null || {
+  echo "lean-refactor: \`cap\` is not on PATH ($PATH); cc-guard's \`make install\` puts it in ~/.local/bin, add that directory to PATH" >&2
+  exit 127
+}
+if [ "${1:-}" = --binary ]; then
+  if $build; then (cd "$root" && cap lake build -q >&2) || exit 1; fi; echo "$exe"; exit 0
+fi
 if [ "$1" = -C ]; then
   [ $# -ge 2 ] || { echo "lean-refactor: -C needs a directory" >&2; exit 2; }
   cd "$2" || { echo "lean-refactor: -C $2: cannot enter that directory" >&2; exit 1; }
@@ -47,5 +51,5 @@ fi
   echo "lean-refactor: $(pwd) has no lakefile.lean or lakefile.toml; run from a lake package root or pass -C <dir>" >&2
   exit 1
 }
-if $build; then (cd "$root" && "$cap" lake build -q) || exit 1; fi
-exec "$cap" lake env "$exe" "$@"
+if $build; then (cd "$root" && cap lake build -q) || exit 1; fi
+exec cap lake env "$exe" "$@"

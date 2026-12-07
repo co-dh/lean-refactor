@@ -20,7 +20,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/rename-group"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Grp
+cap lake build -q Grp
 
 fail=0
 check() {
@@ -63,7 +63,7 @@ if "$root/scripts/lean-refactor" index > out3 2>&1; then
   cat out3; echo "test-rename-group: index exited 0 over an unbuilt module"; fail=1
 fi
 check "$(cat out3)" 'edited since their last build: Grp.Use'
-"$root/scripts/cap" lake build -q Grp
+cap lake build -q Grp
 check "$("$root/scripts/lean-refactor" index)" 'index up to date: 1 module(s) re-extracted'
 check "$("$root/scripts/lean-refactor" index)" 'index up to date: 0 module(s) re-extracted'
 

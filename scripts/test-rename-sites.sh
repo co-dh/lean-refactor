@@ -18,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$root/scripts/fixtures/rename-sites"/. "$work"/
 cp "$root/lean-toolchain" "$work"/
 cd "$work"
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 
 fail=0
 check() {
@@ -41,7 +41,7 @@ check "$only" 'open N (inter)'
 check "$only" 'def only : Nat := min 1 2'
 check "$over" 'def over : Nat := min 1 2'
 
-"$root/scripts/cap" lake build -q Fix
+cap lake build -q Fix
 rc2=0; out2=$("$root/scripts/lean-refactor" rename N.meet P.meet --apply 2>&1) || rc2=$?
 echo "$out2"
 drop=$(cat Fix/Drop.lean)
