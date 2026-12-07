@@ -50,13 +50,13 @@ private def sqlList (xs : Array String) : String :=
     costs more than the rows of a file (`select 1` 0.26 CPU-s, a module's 4 MB of site rows 0.03), so a
     module's independent reads go out together.  A part is `(tag, select, order-by)`; its rows come
     back as JSON objects under its tag, in that order. -/
-private def queryParts (dbPath prelude : String) (parts : Array (String × String × String)) :
+private def queryParts (query : String → IO Json) (path prelude : String) (parts : Array (String × String × String)) :
     IO (Std.HashMap String (Array Json)) := do
   if parts.isEmpty then return {}
   let body := " union all ".intercalate (parts.toList.map fun (t, sel, ord) =>
     s!"select '{t}' t, row_number() over (order by {ord}) o, to_json(x) j from ({sel}) x")
-  let .arr rows ← Db.query dbPath s!"{prelude} select t, j from ({body}) order by t, o" | return {}
-  let bad {β : Type} (what : String) (row : Json) (e : String) : IO β := throw <| IO.userError s!"{dbPath}: rows of one query: {what} of {row.compress}: {e}"
+  let .arr rows ← query s!"{prelude} select t, j from ({body}) order by t, o" | return {}
+  let bad {β : Type} (what : String) (row : Json) (e : String) : IO β := throw <| IO.userError s!"{path}: rows of one query: {what} of {row.compress}: {e}"
   rows.foldlM (init := {}) fun m row => do
     let t ← match row.getObjValAs? String "t" with | .ok t => pure t | .error e => bad "tag" row e
     let j ← match row.getObjVal? "j" with
@@ -125,10 +125,11 @@ private partial def slotIdents (stx : Syntax) : Array Syntax :=
       ``Lean.Parser.Command.openHiding, ``Lean.Parser.Command.openRenaming, ``Lean.Parser.Command.export].any stx.isOfKind
   then Elaborate.identsIn stx else stx.getArgs.flatMap slotIdents
 
-/-- Read `moduleName`'s scan from the index at `dbPath`.  `source` is the file's current text,
-    `ilean` its `.ilean` references, `renames` the `(old, new)` pairs being rewritten.  Only the commands
-    holding a site of `renames` are rebuilt, unless `allCommands`. -/
-public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs) (renames : Array (Name × Name))
+/-- Read `moduleName`'s scan from the index through `query` (`Db.query` of the index, or the answers a
+    parent recorded from it, `Db.replay`).  `source` is the file's current text, `ilean` its `.ilean`
+    references, `renames` the `(old, new)` pairs being rewritten.  Only the commands holding a site of
+    `renames` are rebuilt, unless `allCommands`. -/
+public def load (query : String → IO Json) (path moduleName source : String) (ilean : Lsp.ModuleRefs) (renames : Array (Name × Name))
     (allCommands : Bool) :
     IO (Except String Scan) := do
   let q := Db.escaped moduleName
@@ -137,7 +138,7 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
   -- one client run for what needs nothing decided: the module's site (less the locals, see below), scope
   -- and command rows, and the parser tokens its imports bring
   let closure := s!"with recursive c(m) as (select '{q}' union select 'Init' union select e.dst from c join (select src, dst from import_edge union select module, dep from rn_closure) e on e.src = c.m)"
-  let first ← queryParts dbPath closure #[
+  let first ← queryParts query path closure #[
     ("site", s!"select cast(b0 as varchar) sb0, cast(b1 as varchar) sb1, what, name, cast(recorded as varchar) recorded, resolved, own, cast(shadowed as varchar) shadowed from rn_site where module = '{q}'",
       "cast(sb0 as bigint), cast(sb1 as bigint), what"),
     ("scope", s!"select cast(id as varchar) sid, cast(parent as varchar) sparent, cast(b0 as varchar) sb0, cast(b1 as varchar) sb1, ns, opens, options from rn_scope where module = '{q}'",
@@ -220,7 +221,7 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
   for n in roots do
     while sites[next]?.any (· < n.b0) do next := next + 1
     if allCommands || scopeKinds.contains n.kind || sites[next]?.any (· < n.b1) then chosen := chosen.push n
-  let second ← queryParts dbPath "" <|
+  let second ← queryParts query path "" <|
     (if wanted.isEmpty then #[] else
       #[("locals", s!"select cast(b0 as varchar) sb0, locals from rn_site where module = '{q}' and what = 'ident' and b0 in ({", ".intercalate (wanted.toList.map toString)})", "sb0")]) ++
     (if chosen.isEmpty then #[] else #[("node", SyntaxQuery.nodeSql moduleName (SyntaxQuery.subtreesCond chosen), "id")])
@@ -240,9 +241,11 @@ public def load (dbPath path moduleName source : String) (ilean : Lsp.ModuleRefs
   for cmd in commands do
     for id in slotIdents cmd do lasts := addNames lasts id.getId
   -- the environment: the closure's constants whose last component is among `lasts`
-  let envRows ← Db.queryRows dbPath
-    s!"{closure} select distinct what, name, info, cast(prot as varchar) prot from rn_env where module in (select m from c) and what in ('const', 'alias', 'ns') and last in ({sqlList lasts.toArray})" fun j => do
-      pure (← col j "what", ← col j "name", (col j "info").getD "", (col j "prot").getD "0")
+  let .arr envJson ← query
+    s!"{closure} select distinct what, name, info, cast(prot as varchar) prot from rn_env where module in (select m from c) and what in ('const', 'alias', 'ns') and last in ({sqlList lasts.toArray})"
+    | return .error s!"{path}: the rn_env rows of {moduleName} are not an array"
+  let envRows := envJson.filterMap fun j => do
+    pure (← col j "what", ← col j "name", (col j "info").getD "", (col j "prot").getD "0")
   let mut env ← mkEmptyEnvironment
   env := env.setMainModule moduleName.toName
   for (what, cell, info, prot) in envRows do

@@ -61,6 +61,11 @@ private def preparedDir? : IO (Option System.FilePath) := do
   let handed := (← IO.getEnv setupsVar).bind fun d => if d.isEmpty then none else some (System.FilePath.mk d)
   return own.orElse fun _ => handed
 
+/-- `<path>.<ext>` in the directory prepared for this process, where a parent hands a child per file
+    what it read for it (`withSetups`); `none` outside one. -/
+public def preparedPath? (path ext : String) : IO (Option System.FilePath) :=
+  return (← preparedDir?).map fun dir => (dir / path).addExtension ext
+
 private def preparedFile (dir : System.FilePath) (path : String) : System.FilePath :=
   (dir / path).addExtension "setup.json"
 

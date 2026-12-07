@@ -913,6 +913,29 @@ public def queryNat (dbPath sql column : String) : IO Nat := do
   | .ok n => pure n
   | .error e => throw <| IO.userError s!"{dbPath}: `{sql}`: column {column} of {row.compress}: {e}"
 
+/-- `query` of `dbPath` that also keeps each select with its rows in `seen`, for `answersJson`. -/
+public def recording (dbPath : String) (seen : IO.Ref (Array (String × Json))) (sql : String) : IO Json := do
+  let rows ← query dbPath sql
+  seen.modify (·.push (sql, rows))
+  return rows
+
+/-- The selects a parent ran for a child, with their rows: the file `replay` answers from. -/
+public def answersJson (answers : Array (String × Json)) : Json :=
+  .arr (answers.map fun (sql, rows) => Json.mkObj [("sql", sql), ("rows", rows)])
+
+/-- A `query` answering from the `answersJson` file a parent wrote, so the child opens no client.  A
+    select the parent did not run is an error naming it and the file, never a read of the database. -/
+public def replay (file : System.FilePath) : IO (String → IO Json) := do
+  let .ok (.arr entries) := Json.parse (← IO.FS.readFile file)
+    | throw <| IO.userError s!"{file}: not the JSON array of selects and rows a parent writes"
+  let answers ← entries.foldlM (init := (∅ : Std.HashMap String Json)) fun m e =>
+    match e.getObjValAs? String "sql", e.getObjVal? "rows" with
+    | .ok sql, .ok rows => pure (m.insert sql rows)
+    | _, _ => throw <| IO.userError s!"{file}: an entry is not `\{sql, rows}`: {e.compress.take 200}"
+  return fun sql => match answers[sql]? with
+    | some rows => pure rows
+    | none => throw <| IO.userError s!"{file}: the parent read no rows for `{sql.take 300}`"
+
 /-- The graph both clients draw, as views, so the Lean page and `scripts/graphdb.py` cannot drift.
     Re-applied on EVERY `ensureSchema`, not guarded by `schemaVersion`: a view stores nothing, so
     there is no stale generation of rows to invalidate and a bump would force a full re-extract. -/

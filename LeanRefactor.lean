@@ -1416,13 +1416,41 @@ private def scanFileFor (path moduleName : String) (renames : Array (Name × Nam
       else s!"{moduleName} did not build, so the index has no rows for it; fix its errors, build it (`lake build {moduleName}`), run `lean-refactor index`"
     IO.eprintln s!"{path}: no {ileanPath moduleName}: {why}"
     return .error 1
+  -- A child per file answers from the rows its parent read (`prefetchScans`), not a client of its own.
+  let query ← match ← Elaborate.preparedPath? path "rows.json" with
+    | some file =>
+      unless ← file.pathExists do
+        IO.eprintln s!"{path}: no {file}: the parent that forked this child read no index rows for it"
+        return .error 1
+      Db.replay file
+    | none => pure (Db.query (← Db.locate).db)
   let ilean := (← Ilean.load (ileanPath moduleName)).references
-  match ← SiteIndex.load (← Db.locate).db path moduleName source ilean renames
+  match ← SiteIndex.load query path moduleName source ilean renames
       (allCommands := !(namespaceMoves (renames.toList)).isEmpty) with
   | .error e => IO.eprintln e; return .error 1
   | .ok s => return .ok { source, fileMap := s.fileMap, commands := s.commands, references := ilean,
                           trees := s.trees, env := s.env, unrecorded := s.unrecorded, patterns := s.patterns,
                           shadowed := s.shadowed, isToken := s.isToken }
+
+/-- Read, in this process's one client, the index rows `scanFileFor` reads for each of `paths`, and
+    write each file's to `<path>.rows.json` in the prepared directory: a child per file then starts no
+    `duckdb` client (one each measured 49 of 49 on a 56-file collapse).  It runs `SiteIndex.load`
+    itself, because each select depends on the rows before it.  A file `scanFileFor` stops on before
+    reading (no module, no `.ilean`) gets no rows: its child reports that, as it always did. -/
+private def prefetchScans (paths : Array String) (renames : Array (Name × Name)) : IO Unit := do
+  if (← IO.getEnv "LEAN_REFACTOR_FORCE_ELAB").isSome || (← elaborateSites.get) then return
+  let db := (← Db.locate).db
+  for path in paths do
+    let .ok moduleName ← moduleNameOf? path | continue
+    unless ← System.FilePath.pathExists (ileanPath moduleName) do continue
+    let some file ← Elaborate.preparedPath? path "rows.json"
+      | throw <| IO.userError s!"{path}: prefetchScans runs outside the `withSetups` that hands its rows to the child"
+    let seen ← IO.mkRef #[]
+    -- the scan is the child's to report: an `.error` here is the one its replay reproduces
+    discard <| SiteIndex.load (Db.recording db seen) path moduleName (← IO.FS.readFile path)
+      (← Ilean.load (ileanPath moduleName)).references renames (allCommands := !(namespaceMoves renames.toList).isEmpty)
+    if let some dir := file.parent then IO.FS.createDirAll dir
+    IO.FS.writeFile file (Db.answersJson (← seen.get)).compress
 
 /-- The quoted-name nodes `` `a.b `` of `stx` whose literal is exactly `n`. -/
 private partial def nameLiterals (stx : Syntax) (n : Name) : Array Syntax :=
