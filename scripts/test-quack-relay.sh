@@ -56,6 +56,7 @@ check refused-idx-sql 1 'allowedDomains' "$root/scripts/idx-sql" --no-refresh --
 printf '%s %s %s\n%s\n' "$real" "$tok" "$pid" "$db" > "$db.quack"
 export http_proxy=http://u:pw@127.0.0.1:1
 check direct 0 "quack:localhost:$real" "$bin" serve "$db"
-left=$(pgrep -fc "[s]ocat TCP-LISTEN:[0-9]*,bind=127.0.0.1,reuseaddr,fork PROXY" || true)
+# only this test's relays: other agents' sandboxed relays are visible from the host pid namespace
+left=$(pgrep -fc "[s]ocat TCP-LISTEN:[0-9]*,bind=127.0.0.1,reuseaddr,fork PROXY:127.0.0.1:localhost:$fake," || true)
 [ "$left" = 0 ] || { echo "FAIL $left relay socat left running"; fail=1; }
 exit $fail

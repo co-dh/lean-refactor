@@ -167,6 +167,14 @@ Claude Code user settings: `{"sandbox": {"network": {"allowedDomains": ["localho
 becomes reachable to proxied commands); without it the proxy answers 403 and the command fails naming that entry.
 `scripts/test-quack-relay.sh` tests the tunnel against a fake proxy.
 
+A server is started only in the host pid namespace (`/proc/self/ns/pid` is `pid:[4026531836]`, the kernel's fixed
+inode for it): a sandboxed command's processes die with it, so a server it started would leave a `.quack` no later
+command can use.  Outside it, with no server that answers, the command fails naming the one to run on the host —
+`<dir>/idx-sql --no-refresh --db <db> "select 1"`, `<dir>` being where `lean-refactor`/`idx-sql` was invoked from,
+run alone so `sandbox.excludedCommands` matches it.  A `.quack` whose port answers neither directly nor through the
+proxy (its `CONNECT` answered 5xx, measured `502 Bad Gateway`) is reported as a stale server file; only a 4xx
+(`403`, `X-Proxy-Error: blocked-by-allowlist`) blames allowedDomains.  `scripts/test-quack-sandbox.sh` tests both.
+
 The database stays up to date by itself: every command that reads it first runs the same freshness check
 as `index`, over every package of the repository (root and nested), because a query reads all their rows.
 Per package it compares each module's artefact hashes (`<M>.ilean.hash`, `<M>.olean*.hash`) with the

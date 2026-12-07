@@ -5868,7 +5868,9 @@ def main (args : List String) : IO UInt32 := do
   if let ["relay", p, portFile] := args then
     -- idx-sql's tunnel: write the port to connect to into `portFile`, hold the relay until our stdin closes
     let some port := p.toNat? | throw <| IO.userError s!"relay: {p} is not a port number"
-    let (ep, relay) ← Db.startRelay port
+    let (ep, relay) ← match ← Db.startRelay port with
+      | .ok r => pure r
+      | .error why => IO.eprintln why; return 1
     IO.FS.writeFile (portFile ++ ".tmp") s!"{ep}\n"
     IO.FS.rename (portFile ++ ".tmp") portFile
     let stdin ← IO.getStdin
