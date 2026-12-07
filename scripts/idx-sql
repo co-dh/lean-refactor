@@ -3,6 +3,8 @@
 set -eu
 # the lean-refactor next to this script: scripts/ in a dev checkout, bin/ of an installed copy
 here=$(dirname "$(readlink -f "$0")")
+# this script as invoked (not resolved): the command lean-refactor names for starting the server on the host
+export LEAN_REFACTOR_IDX_SQL="${LEAN_REFACTOR_IDX_SQL:-$(cd "$(dirname "$0")" && pwd)/$(basename "$0")}"
 duckdb="${LEAN_REFACTOR_DUCKDB:-duckdb}"
 db=.lake/build/refactor-index.duckdb
 custom_db=0
@@ -52,7 +54,11 @@ relay_ep() {
   lr relay "$port" "$tmp.port" <"$tmp.fifo" 3>&- 2>"$tmp.rerr" &
   rpid=$!
   while [ ! -s "$tmp.port" ]; do
-    kill -0 "$rpid" 2>/dev/null || { echo "idx-sql: quack relay failed: $(cat "$tmp.rerr")" >&2; exit 1; }
+    if ! kill -0 "$rpid" 2>/dev/null; then
+      # nothing listens on the port (a stale `.quack`) reads "Could not connect to server": the caller restarts
+      exec 3>&-; epfor=; rm -f "$tmp.fifo"
+      { echo "idx-sql: quack relay failed:"; cat "$tmp.rerr"; } > "$err"; return 1
+    fi
     sleep 0.05
   done
   ep=$(cat "$tmp.port")
@@ -62,7 +68,7 @@ run_once() {
   { read -r port token _pid; read -r served; } < "${db}.quack" || return 1
   : > "${db}.quack.used"
   [ "$served" = "$(readlink -m "$db")" ] || { echo "idx-sql: ${db}.quack names the server of $served, not $db" >"$err"; return 1; }
-  relay_ep
+  relay_ep || return 1
   cat > "$tmp" <<EOF
 SET errors_as_json = true;
 LOAD httpfs;

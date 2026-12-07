@@ -29,6 +29,9 @@
 # scripts/install (`<sha>/bin`, binary in `<sha>/libexec`, no lake project to build) it runs that copy as is.
 # `--version` prints the commit it runs, `--binary` the path of the binary (idx-sql runs it outside any lake package).
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
+# the idx-sql the binary names in a "start the server on the host" error: beside this script AS INVOKED (the
+# symlink's directory, ~/.local/bin, is what `sandbox.excludedCommands` matches), absolute, set before any `cd`
+export LEAN_REFACTOR_IDX_SQL="${LEAN_REFACTOR_IDX_SQL:-$(cd "$(dirname "$0")" && pwd)/idx-sql}"
 if [ -x "$root/libexec/lean-refactor" ]; then
   exe=$root/libexec/lean-refactor; version=$(cat "$root/VERSION"); build=false
 else
