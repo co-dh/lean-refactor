@@ -477,11 +477,11 @@ private def parseProxyUrl (url : String) : Except String ProxyUrl := do
     return { host, port, auth }
   | _ => throw s!"proxy URL is not http://[user:pass@]host:port: {url}"
 
-/-- Does anything answer an HTTP request on `127.0.0.1:port` of this namespace? (A Quack server answers any.) -/
-private def answers (port : Nat) : IO Bool := do
+/-- Does anything answer an HTTP request on `host:port` of this namespace? (A Quack server answers any; it binds `localhost`, which may be ::1 only.) -/
+private def answers (host : String) (port : Nat) : IO Bool := do
   let o ← IO.Process.output { cmd := "bash", args := #["-c",
-    "exec 3<>/dev/tcp/127.0.0.1/$1 && printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3 && IFS= read -r -t 3 l <&3 && [ -n \"$l\" ]",
-    "probe", toString port] }
+    "exec 3<>/dev/tcp/$1/$2 && printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3 && IFS= read -r -t 3 l <&3 && [ -n \"$l\" ]",
+    "probe", host, toString port] }
   return o.exitCode == 0
 
 public def stopRelay (r : IO.Process.Child ⟨.piped, .null, .piped⟩) : IO Unit := do
@@ -493,7 +493,7 @@ public def stopRelay (r : IO.Process.Child ⟨.piped, .null, .piped⟩) : IO Uni
     `port` itself when the server answers directly (no sandbox); else a loopback port tunnelled through the
     proxy of `http_proxy` (the child ends with its owner).  Throws naming the proxy refusal when neither works. -/
 public def startRelay (port : Nat) : IO (Nat × Option (IO.Process.Child ⟨.piped, .null, .piped⟩)) := do
-  if ← answers port then return (port, none)
+  if ← answers "localhost" port then return (port, none)
   let url? ← match ← IO.getEnv "http_proxy" with
     | some u => pure (some u)
     | none => IO.getEnv "HTTP_PROXY"
@@ -514,7 +514,7 @@ public def startRelay (port : Nat) : IO (Nat × Option (IO.Process.Child ⟨.pip
     for _ in [0:150] do
       exited ← child.tryWait
       if exited.isSome then break
-      if ← answers lp then up := true; break
+      if ← answers "127.0.0.1" lp then up := true; break
       IO.sleep 20
     if up then return (lp, some child)
     if let some rc := exited then
