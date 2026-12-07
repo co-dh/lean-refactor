@@ -43,9 +43,10 @@ ensure_srv() { lr serve "$db" >/dev/null 3>&-; }
 # sandbox's HTTP proxy (`lean-refactor relay`, which ends when its stdin, the fifo held open by fd 3, closes).
 ep=
 epfor=
+rpid=   # the running relay, if any: a direct port (no proxy) has none
 relay_ep() {
   [ "$epfor" != "$port" ] || return 0
-  if [ -n "$epfor" ]; then exec 3>&-; wait "$rpid";  rm -f "$tmp.fifo" "$tmp.port"; fi
+  if [ -n "$rpid" ]; then exec 3>&-; wait "$rpid"; rpid=; rm -f "$tmp.fifo" "$tmp.port"; fi
   epfor=$port
   ep=$port
   [ -n "${http_proxy:-${HTTP_PROXY:-}}" ] || return 0
@@ -56,8 +57,8 @@ relay_ep() {
   while [ ! -s "$tmp.port" ]; do
     if ! kill -0 "$rpid" 2>/dev/null; then
       # nothing listens on the port (a stale `.quack`) reads "Could not connect to server": the caller restarts
-      exec 3>&-; epfor=; rm -f "$tmp.fifo"
-      { echo "idx-sql: quack relay failed:"; cat "$tmp.rerr"; } > "$err"; return 1
+      exec 3>&-; epfor=; rrc=0; wait "$rpid" || rrc=$?; rpid=; rm -f "$tmp.fifo"
+      { echo "idx-sql: quack relay failed (exit $rrc):"; cat "$tmp.rerr"; } > "$err"; return 1
     fi
     sleep 0.05
   done
