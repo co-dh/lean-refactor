@@ -171,7 +171,7 @@ public def cell (h : UInt64) : String :=
     `ensureSchema` reacts by deleting the database, and that is the point: a refresh re-extracts only
     the modules whose artefacts changed, so after a keying change the untouched modules would keep
     rows computed by the old algorithm and a grouping query would silently mix two generations. -/
-public def schemaVersion : String := "16"
+public def schemaVersion : Nat := 16
 
 /-- The complete DDL (given below verbatim). -/
 public def schemaSql : String :=
@@ -903,7 +903,8 @@ select o.module, o.dst, 'open', o.ns from open_ns o where o.module <> o.dst;
 "
 
 /-- True when `dbPath` exists, has a `meta` table, and records `schemaVersion`.
-    Returns `false` only when the file or `meta` table is missing; DuckDB errors propagate. -/
+    Returns `false` when the file, `meta` or its row is missing, or the stored version is older; a newer
+    stored version and DuckDB errors throw. -/
 public def schemaCurrent (dbPath : String) : IO Bool := do
   let dbPath ← canonicalDbPath dbPath
   if !(← System.FilePath.pathExists dbPath) && (← readServerInfo? dbPath).isNone then
@@ -930,8 +931,19 @@ public def schemaCurrent (dbPath : String) : IO Bool := do
   if hasMeta == 0 then return false
   match ← queryRaw dbPath "select value from meta where key = 'schema_version';" with
   | .error (msg, derr?) => resetIfBroken msg derr?
-  | .ok (.arr rows) => return rows[0]?.bind (·.getObjValAs? String "value" |>.toOption) == some schemaVersion
-  | .ok _ => return false
+  | .ok (.arr rows) =>
+    let some row := rows[0]? | return false
+    let stored ← match row.getObjValAs? String "value" with
+      | .ok v => pure v
+      | .error e => throw <| IO.userError s!"{dbPath}: meta.schema_version row {row.compress}: {e}"
+    let some v := stored.toNat? | throw <| IO.userError s!"{dbPath}: meta.schema_version is '{stored}', not a number"
+    -- Only an older index is this binary's to delete: two binaries that each delete the other's index
+    -- re-extract every module in turn (205 s on rel), so a caller with a 120 s timeout never sees a commit.
+    if v > schemaVersion then
+      throw <| IO.userError s!"{dbPath}: index schema {v} is newer than schema {schemaVersion} of {← IO.appPath}; \
+        run the lean-refactor that wrote it, or delete {dbPath} to rebuild it with this one"
+    return v == schemaVersion
+  | .ok j => throw <| IO.userError s!"{dbPath}: `select value from meta` did not return an array: {j.compress}"
 
 /-- Apply `schemaSql` when the database is new or its `meta.schema_version` differs from `schemaVersion`.
     Returns `true` when the schema was (re)created, `false` when the existing database was already current.
