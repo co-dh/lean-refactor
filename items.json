@@ -167,5 +167,13 @@
       "TOOL-SETUPFILE"
     ],
     "sha": "d9ab9d4"
+  },
+  {
+    "id": "TOOL-COLLAPSE-IDLE",
+    "mark": "○",
+    "name": "collapse preview uses 1.2 of 12 cores, sys > user",
+    "content": "Measured after TOOL-ONECLIENT-2 on rel (`collapse Rel.Core.Rel.ext funext`, 56 files, /data/tmp/oc2/after.*): wall 87.5 s at 119% CPU with 12 scan workers, sys 62.8 s > user 41.3 s, 30.9M voluntary context switches. Most of the wall is waiting and syscalls, never profiled. Profile the whole process tree with `perf record -g` and remove the cause. Decided 2026-12-07 (fable, from these figures): the serial prefetch stays; a pipelined prefetch is worth at most ~10 s and is reconsidered only if the profile shows children waiting on it.",
+    "deps": [],
+    "sha": ""
   }
 ]
