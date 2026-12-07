@@ -941,7 +941,8 @@ public def schemaCurrent (dbPath : String) : IO Bool := do
     -- re-extract every module in turn (205 s on rel), so a caller with a 120 s timeout never sees a commit.
     if v > schemaVersion then
       throw <| IO.userError s!"{dbPath}: index schema {v} is newer than schema {schemaVersion} of {← IO.appPath}; \
-        run the lean-refactor that wrote it, or delete {dbPath} to rebuild it with this one"
+        run the lean-refactor that wrote it, or `lean-refactor serve --stop {dbPath}`, delete it and run \
+        `lean-refactor index` to rebuild it with this one"
     return v == schemaVersion
   | .ok j => throw <| IO.userError s!"{dbPath}: `select value from meta` did not return an array: {j.compress}"
 

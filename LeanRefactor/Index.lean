@@ -463,7 +463,7 @@ private def refreshOne (dbPath : String) (repo : Db.Repo) (self : String) (lakeA
 private def scanDirty (dbPath : String) (repo : Db.Repo) (packages : Array System.FilePath)
     (allPkgs : Array (Option System.FilePath))
     (built : System.FilePath → String → String → IO Bool) :
-    IO (Array (Option System.FilePath × Nat × Nat) × Array String) := do
+    IO (Array (Option System.FilePath × Array String × Array String) × Array String) := do
   let mut dirty := #[]
   let mut unbuilt := #[]
   for me in allPkgs do
@@ -477,7 +477,7 @@ private def scanDirty (dbPath : String) (repo : Db.Repo) (packages : Array Syste
       continue
     let (scanned, stale, removed, _) ← compare dbPath dir packages me
     if let some msg ← unbuiltMessage dir label scanned built then unbuilt := unbuilt.push msg
-    if !stale.isEmpty || !removed.isEmpty then dirty := dirty.push (me, stale.size, removed.size)
+    if !stale.isEmpty || !removed.isEmpty then dirty := dirty.push (me, stale.map (·.name), removed)
   return (dirty, unbuilt)
 
 /-- Bring the repository's database up to date in place via the Quack server; skips locking when an
@@ -549,12 +549,36 @@ public def freshen (repo : Db.Repo) (lakeArgs : Array String) (strict : Bool)
       _ ← Db.ensureSchema dbPath
       let mut reExtracted := 0
       let mut dropped := 0
-      for (me, n, d) in dirty do
+      for (me, s, r) in dirty do
         refreshOne dbPath repo self lakeArgs packages me log (full := false)
-        reExtracted := reExtracted + n
-        dropped := dropped + d
+        reExtracted := reExtracted + s.size
+        dropped := dropped + r.size
       reportUnbuilt unbuilt strict log
       return (reExtracted, dropped)
+
+/-- `lean-refactor stale`: what `freshen` would re-extract or drop, printed and not done — a summary line, then
+    `stale M` / `removed M` per module and each package's edited-but-unbuilt report.  Prints nothing when the index
+    is current.  It takes no lock and imports nothing, so a query can name what its rows miss in seconds where a
+    refresh before every query costs a full extract (189.5 s on rel) after a schema change. -/
+public def staleReport (built : System.FilePath → String → String → IO Bool) : IO UInt32 := do
+  unless ← System.FilePath.isDir Db.buildDir do
+    IO.eprintln s!"{Db.buildDir} does not exist; run `lake build` first"
+    return 1
+  let repo ← Db.locate
+  let fix := s!"`lean-refactor -C {repo.root} index` refreshes it"
+  unless ← Db.schemaCurrent repo.db do
+    IO.println s!"index {repo.db} holds no rows of schema {Db.schemaVersion} (missing or older): every module is stale; {fix}"
+    return 0
+  let packages ← nestedPackages repo.root
+  let (dirty, unbuilt) ← scanDirty repo.db repo packages (#[none] ++ packages.map some) built
+  let stale := dirty.flatMap (·.2.1)
+  let removed := dirty.flatMap (·.2.2)
+  unless stale.isEmpty && removed.isEmpty do
+    IO.println s!"index {repo.db}: {stale.size} module(s) stale, {removed.size} removed since it was refreshed; {fix}"
+  for m in stale do IO.println s!"stale {m}"
+  for m in removed do IO.println s!"removed {m}"
+  for u in unbuilt do IO.println u
+  return 0
 
 /-- `lean-refactor index [--full] [-K key=value]…`: `freshen` the repository's one database and print
     one line per refreshed package and a summary.  Returns the process exit code: nonzero when a

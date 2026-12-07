@@ -12,7 +12,7 @@ refresh=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) fmt="-noheader -list"; shift ;;
-    # a hook reads the rows as last indexed: the strict refresh fails while an edited module is unbuilt
+    # rows only: no stale report on stderr (the name predates the report, when a refresh ran here)
     --no-refresh) refresh=0; shift ;;
     --db) [ $# -ge 2 ] || { echo "idx-sql: --db needs a path" >&2; exit 2; }; db=$2; custom_db=1; shift 2 ;;
     -*) echo "idx-sql: unknown option '$1'" >&2; exit 2 ;;
@@ -57,8 +57,10 @@ is_repo_db() {
   [ "$(readlink -m "$db")" = "$(readlink -m .lake/build/refactor-index.duckdb)" ]
 }
 
+# A query answers from the rows as they are and names on stderr the modules they miss: a refresh here cost a full
+# extract (3 m 13 s on rel) whenever the schema changed; `lean-refactor index` after a build is the refresh.
 if [ "$refresh" -eq 1 ] && is_repo_db; then
-  db=$("$here/lean-refactor" freshen)
+  "$here/lean-refactor" stale >&2
 fi
 
 # a `.quack` copied with `.lake` (a worktree seed) names the original db: start this db's own server

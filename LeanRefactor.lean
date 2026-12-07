@@ -5730,6 +5730,7 @@ private def usage : String := String.intercalate "\n" [
   "query",
   row "index [--full] [-K k=v]" "bring the index up to date: changed modules only, every package;",
   row "" "fails naming each module edited since its last build",
+  row "stale" "print what `index` would re-extract or drop, changing nothing",
   row "serve [--stop]" "start or stop the DuckDB Quack server for the repository index",
   row "uses d" "modules that use d",
   row "stmt frag" "signatures of declarations whose name has frag in it",
@@ -5940,6 +5941,7 @@ def main (args : List String) : IO UInt32 := do
   -- `refreshedIndex?`, so the split-part guard has to be repeated here.
   | ["index"] => return ← if ← staleSplitParts then pure 1 else Index.run false lakeArgs builtIn
   | ["index", "--full"] => return ← if ← staleSplitParts then pure 1 else Index.run true lakeArgs builtIn
+  | ["stale"] => return ← Index.staleReport builtIn
   | ["freshen"] =>
       let some dbPath ← refreshedIndex? (strict := true) | return 1
       _ ← Db.ensureServer dbPath
