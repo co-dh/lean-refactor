@@ -6349,4 +6349,9 @@ end LeanRefactor
 -- run, or a file using it fails to elaborate here while it builds fine.
 public unsafe def main (args : List String) : IO UInt32 := do
   enableInitializersExecution
-  LeanRefactor.main args
+  -- A command's failure (an unbuilt module a strict refresh refuses, an unreachable server) is its
+  -- named stop with exit 1, not the runtime's "uncaught exception".
+  try LeanRefactor.main args
+  catch e =>
+    IO.eprintln s!"{args.headD "lean-refactor"} stopped: {e}"
+    return 1

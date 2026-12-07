@@ -105,7 +105,7 @@ if err=$("$root/scripts/lean-refactor" collapse Fix.Alg.RelSet.Edit.leqN Fix.Alg
 fi
 echo "$err"
 check "$err" 'Fix.Base'
-check "$err" 'lake build'
+check "$err" 'build Fix.Base'
 check "$err" 'collapse stopped'
 [ "$before" = "$(cat Fix/Base.lean Fix/Use.lean)" ] || { echo "test-collapse: files changed after the stop"; fail=1; }
 
