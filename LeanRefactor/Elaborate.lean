@@ -35,6 +35,10 @@ private def lakeWorkspace (dir : System.FilePath := ".") : IO Lake.Workspace := 
   let (elan?, lean?, lake?) ← Lake.findInstall?
   let (some lean, some lake) := (lean?, lake?)
     | throw <| IO.userError "loading the lake workspace: no Lean or Lake installation found (run under `lake env`)"
+  -- `findInstall?` reads the install from this binary's path, which is no lake's, so it falls back to
+  -- `LAKE_HOME` with a lake build's layout (a `libLake.so` no toolchain has, in every setup's plugins).
+  -- The lake that ran us (`LAKE`) sits beside its `lean`, which is how lake itself finds its install.
+  let lake := if (← IO.getEnv "LAKE").map .mk == some (lean.binDir / Lake.lakeExe) then .ofLean lean else lake
   let env ← match ← (Lake.Env.compute lake lean elan?).toBaseIO with
     | .ok env => pure env
     | .error e => throw <| IO.userError s!"loading the lake workspace: {e}"
@@ -43,8 +47,8 @@ private def lakeWorkspace (dir : System.FilePath := ".") : IO Lake.Workspace := 
   workspaceRef.modify (·.push (wsDir.toString, ws))
   return ws
 
-/-- Where the parent keeps what it prepared for its children (`withSetups`): the setups it ran
-    `lake setup-file` for, and the module of every path it resolved.  The variable hands that directory
+/-- Where the parent keeps what it prepared for its children (`withSetups`): the setups lake
+    computed for it (`lakeSetups`), and the module of every path it resolved.  The variable hands that directory
     to the children: set, even empty, it marks a child, which never runs lake. -/
 builtin_initialize preparedSetups : IO.Ref (Option System.FilePath) ← IO.mkRef none
 public def setupsVar : String := "LEAN_REFACTOR_SETUPS"
@@ -121,8 +125,8 @@ private def importTargets (path : String) : IO (Array Name) := do
   lakeTargets is
 
 /-- Stop unless lake would build none of `mods`, the imports of `paths` (`lake build --no-build`):
-    `lake setup-file` builds the stale ones, and a build started by a read races the children
-    reading the same `.olean`s, and leaves a preview's `.lake` changed. -/
+    lake's setup of a file (`lakeSetups`) fails per file on a stale import, where this names the
+    stale imports once and stops the run before any child reads them. -/
 private def noBuild (paths : Array String) (mods : Array Name) : IO Unit := do
   let names := mods.toList.eraseDups.map toString
   if names.isEmpty then return
@@ -137,22 +141,32 @@ private def failedFile (dir : System.FilePath) (path : String) : System.FilePath
   (dir / path).addExtension "setup.err"
 
 
-/-- `lake setup-file path`, the setup Lake hands the editor for a file no target builds: its last
-    line of output is the `ModuleSetup`, returned with that line.  It builds the imports that are
-    not up to date, so every caller checks them first (`noBuild`). -/
-private def runSetupFile (path : String) (built : System.FilePath) : IO (ModuleSetup × String) := do
-  let out ← IO.Process.output { cmd := "lake", args := #["setup-file", path] }
-  let fail (why : String) : IO (ModuleSetup × String) := throw <| IO.userError s!"{path}: {built} does \
-    not exist (no build wrote it) and `lake setup-file {path}` {why}; run `lake build` on the module first"
-  if out.exitCode != 0 then return ← fail s!"exited {out.exitCode}: {out.stderr.trimAscii}"
-  let some line := (out.stdout.splitOn "\n").reverse.find? (·.startsWith "{")
-    | fail s!"printed no setup: {out.stdout.trimAscii}"
-  match Json.parse line >>= fromJson? with
-  | .ok setup => return (setup, line)
-  | .error e => fail s!"printed a setup that does not parse: {e}"
+/-- What `lake setup-file p` prints for each of `paths` (`Lake.setupServerModule`, the setup Lake hands
+    the editor), computed in this process on the workspace already loaded: a `lake setup-file` per file
+    loaded the workspace again (`git` per dependency) each time.  `checkNoBuild` because it neither
+    builds nor exits, where `runBuild` under `noBuild` exits the process on a stale target; a failure,
+    stale or not, is that file's, with its job's log and lake's report (captured, as it replays every
+    import's warnings).  Callers still stop on stale imports first (`noBuild`), which lake names. -/
+private def lakeSetups (paths : Array String) : IO (Array (Except String ModuleSetup)) := do
+  let ws ← lakeWorkspace
+  let cwd ← IO.currentDir
+  let jobs ← IO.mkRef (#[] : Array (Lake.Job ModuleSetup))
+  let (report, ok) ← IO.FS.withIsolatedStreams <| ws.checkNoBuild do
+    let js ← paths.mapM fun (p : String) => do Lake.setupServerModule p (← IO.FS.realPath (cwd / p)) none
+    jobs.set js
+    return Lake.Job.mixArray js
+  let js ← jobs.get
+  unless js.size == paths.size do
+    throw <| IO.userError s!"lake prepared {js.size} of {paths.size} setups ({", ".intercalate paths.toList}):\n{report}"
+  (paths.zip js).mapM fun (p, j) => do
+    match ← j.wait with
+    | .ok setup _ => return .ok setup
+    | .error _ s => return .error s!"{p}: lake's `setup-file` computation failed\
+        {if s.wantsRebuild then " (it would build a target that is not up to date)" else ""}:\n\
+        {if s.log.isEmpty then s!"lake's report{if ok then "" else " of the failed build"}:\n{report}" else toString s.log}"
 
 /-- The setup of a file no build wrote one for: the one the parent prepared, else (in the parent
-    only) `runSetupFile`'s. -/
+    only) `lakeSetups`'. -/
 private def lakeSetupFile (path : String) (built : System.FilePath) : IO ModuleSetup := do
   let env? ← IO.getEnv setupsVar
   if let some dir ← preparedDir? then
@@ -160,9 +174,12 @@ private def lakeSetupFile (path : String) (built : System.FilePath) : IO ModuleS
     if ← (failedFile dir path).pathExists then throw <| IO.userError (← IO.FS.readFile (failedFile dir path))
   if env?.isSome then
     throw <| IO.userError s!"{path}: {built} does not exist and the parent prepared no setup for it; \
-      a child never runs `lake setup-file`, which builds"
+      a child never computes one, which loads the lake workspace (`git` per dependency)"
   noBuild #[path] (← importTargets path)
-  return (← runSetupFile path built).1
+  match ← lakeSetups #[path] with
+  | #[.ok setup] => return setup
+  | #[.error e] => throw <| IO.userError s!"{built} does not exist (no build wrote it), and {e}"
+  | rs => throw <| IO.userError s!"{path}: lake returned {rs.size} setups for one file"
 
 /-- Every `[name, hash]` pair anywhere in a lake trace: how a trace lists each input it hashed. -/
 private partial def hashPairs : Json → Array (String × String)
@@ -218,9 +235,9 @@ public def setupFile (mainModule : Name) : System.FilePath :=
   mainModule.components.foldl (fun p c => p / c.toString) (System.FilePath.mk Db.irDir) |>.addExtension "setup.json"
 
 /-- The setup lake handed `lean` when it last built `mainModule`: `.lake/build/ir/<M>.setup.json`,
-    checked against the libraries on disk.  The last build's and not a fresh `lake setup-file`'s,
-    because that one BUILDS the imports first and the tool reads the artefacts on disk as they are;
-    only a file no build wrote a setup for (one no target builds) asks `lake setup-file`.
+    checked against the libraries on disk.  The last build's, a file read, and not lake's, which
+    loads the workspace (`git` per dependency); only a file no build wrote a setup for (one no target
+    builds) asks lake (`lakeSetups`).
     `refresh` is for the operations that run on a module that does not build (its imports changed
     under it): there the last build's setup is out of date by construction, so lake's is taken. -/
 public def setupOf (path : String) (mainModule : Name) (refresh := false) : IO ModuleSetup := do
@@ -230,16 +247,16 @@ public def setupOf (path : String) (mainModule : Name) (refresh := false) : IO M
   try checkLibraries path mainModule setup
   catch e =>
     unless refresh do throw e
-    IO.eprintln s!"{path}: the setup of its last build is out of date, so `lake setup-file`'s is used: {e}"
+    IO.eprintln s!"{path}: the setup of its last build is out of date, so lake's is used: {e}"
     return ← lakeSetupFile path file
   return setup
 
-/-- Run `k` with a setup prepared for every file of `paths` no build wrote one for: `lake setup-file`
-    once per file, serially, in this process, before `k` forks the children that elaborate them,
-    because each child running it would build the shared imports under its siblings' reads.
+/-- Run `k` with a setup prepared for every file of `paths` no build wrote one for: lake's setup of
+    all of them in one in-process build (`lakeSetups`), before `k` forks the children that elaborate
+    them, because each child computing it would load the workspace again (`git` per dependency).
     Inside another `withSetups`, it adds to that one's directory.  A stale import stops the run;
-    a file whose setup cannot be prepared (its header does not parse, or lake cannot resolve an
-    import no lib builds) gets the reason in `failedFile`, which its child reports. -/
+    a file whose setup cannot be prepared (its header does not parse, or lake's computation fails)
+    gets the reason in `failedFile`, which its child reports. -/
 public def withSetups {α : Type} (paths : Array String) (k : IO α) : IO α := do
   let outer ← preparedSetups.get
   let dir ← match outer with | some d => pure d | none => IO.FS.createTempDir
@@ -270,13 +287,12 @@ public def withSetups {α : Type} (paths : Array String) (k : IO α) : IO α := 
         try mods := mods ++ (← importTargets p); checked := checked.push p
         catch e => fail p e
       noBuild checked mods
-      for p in checked do
-        let m := (← moduleNameOf? p).toOption.getD p
-        try
-          let line := (← runSetupFile p (setupFile m.toName)).2
+      for (p, r) in checked.zip (← lakeSetups checked) do
+        match r with
+        | .ok setup =>
           if let some parent := (preparedFile dir p).parent then IO.FS.createDirAll parent
-          IO.FS.writeFile (preparedFile dir p) line
-        catch e => fail p e
+          IO.FS.writeFile (preparedFile dir p) (toJson setup).compress
+        | .error e => fail p (IO.userError e)
     if outer.isSome then return ← k
     preparedSetups.set (some dir)
     try k finally preparedSetups.set none
