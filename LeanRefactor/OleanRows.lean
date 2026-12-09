@@ -8,7 +8,7 @@ open Lean
 
 namespace LeanRefactor.OleanRows
 
-/-- The rows a set of compiled modules produces. Each string is one record: the cell values joined by
+/-- The rows one compiled module produces. Each string is one record: the cell values joined by
     `LeanRefactor.Db.fieldSep`. -/
 public structure Rows where
   declInfos : Array String
@@ -17,8 +17,8 @@ public structure Rows where
   imports   : Array String
   /-- `rn_env` records of these modules (`RenameRows.envRows`). -/
   envs      : Array String
-  /-- Every module these import directly, once: where the modules outside the project start. -/
-  direct    : Array Name
+  /-- Direct imports, serialized so no names refer into the module's compacted regions. -/
+  direct    : Array String
 
 /-- Kind string for a constant, or `none` for recursors and quotients, which belong to their inductive
     and get no row of their own.  A constructor gets one: a note cites `ConsList.wrap` by name and key
@@ -88,17 +88,27 @@ the syntax key `dup` reports from `syntax_node`:
 
 Both are computed from the `.olean` alone, so a repository is scanned without importing it. -/
 
-/-- `mdata` carries source positions and elaborator residue: it hashes as a node of its own and says
-    nothing about the statement.  Binder names need no erasing — `Expr.hash` mixes the depth and the
-    child hashes at a binder, so it is alpha-invariant already. -/
-private partial def stripMData : Expr → Expr
-  | .forallE n t b bi => .forallE n (stripMData t) (stripMData b) bi
-  | .lam n t b bi     => .lam n (stripMData t) (stripMData b) bi
-  | .letE n t v b nd  => .letE n (stripMData t) (stripMData v) (stripMData b) nd
-  | .app f a          => .app (stripMData f) (stripMData a)
-  | .mdata _ e        => stripMData e
-  | .proj s i e       => .proj s i (stripMData e)
-  | e                 => e
+/-- Normalize each node of the serialized DAG once. Rebuilding by occurrence expands shared terms
+    into trees and can exhaust memory even on one declaration. `Expr.hash` already ignores binder
+    names. Strip metadata and normalize universe parameters while preserving sharing. -/
+private unsafe def canonicalHashImpl (params mutuals : List Name) (root : Expr) : UInt64 := Id.run do
+  let levels := params.mapIdx fun i _ => Level.param (.mkSimple s!"u{i}")
+  let normalizeLevel (u : Level) := u.instantiateParams params levels
+  let rec visit (e : Expr) : StateM (PtrMap Expr Expr) Expr := do
+    if let some cached := (← get).find? e then return cached
+    let result ← match e with
+      | .mdata _ inner => visit inner
+      | .sort u => pure (e.updateSort! (normalizeLevel u))
+      | .const n us => pure <| match mutuals.idxOf? n with
+        | some i => .const (.mkSimple s!"#self{i}") []
+        | none => if e.hasLevelParam then e.updateConst! (us.map normalizeLevel) else e
+      | _ => e.traverseChildren visit
+    modify (·.insert e result)
+    return result
+  return ((visit root).run' (mkPtrMap)).hash
+
+@[implemented_by canonicalHashImpl]
+private opaque canonicalHash (params mutuals : List Name) (root : Expr) : UInt64
 
 /-- The binder names of `e`'s leading `∀` telescope.  For a constructor type these are the structure's
     field names, and `Expr.hash` cannot see them: `RelObj.carrier` and `Alg.RelMapObj.obj` are both
@@ -106,12 +116,6 @@ private partial def stripMData : Expr → Expr
 private partial def binderNames : Expr → List Name
   | .forallE n _ b _ => n :: binderNames b
   | _ => []
-
-/-- `e` with universe parameters renamed positionally, so a lemma over `{u v}` and its copy over
-    `{v u}` still compare equal. -/
-private def normLevels (levelParams : List Name) (e : Expr) : Expr :=
-  e.instantiateLevelParams levelParams
-    (levelParams.mapIdx fun i _ => .param (.mkSimple s!"u{i}"))
 
 /-- The statement hash.  Theorems and axioms key on the type alone — proof irrelevance means the same
     statement IS the same fact.  A definition keys on type AND value: many definitions share a type,
@@ -123,18 +127,16 @@ private def normLevels (levelParams : List Name) (e : Expr) : Expr :=
     markers so two structures compare by their fields rather than by their names, and on the
     constructor and field names, without which every pair of equal-arity enumerations merged. -/
 private def statementKey (consts : Std.HashMap Name ConstantInfo) (ci : ConstantInfo) : UInt64 :=
-  let canon (e : Expr) : UInt64 := (stripMData (normLevels ci.levelParams e)).hash
+  let canon := canonicalHash ci.levelParams []
   match ci with
   | .thmInfo _ | .axiomInfo _ => canon ci.type
   | .inductInfo ind =>
-    let deSelf (e : Expr) : Expr := e.replace fun
-      | .const n _ => (ind.all.idxOf? n).map fun i => .const (.mkSimple s!"#self{i}") []
-      | _ => none
+    let canon := canonicalHash ci.levelParams ind.all
     let ctorKey (h : UInt64) (c : Name) : UInt64 :=
-      let ty := deSelf ((consts[c]?).map (·.type) |>.getD default)
+      let ty := ((consts[c]?).map (·.type) |>.getD default)
       let ctorName := match c with | .str _ s => s | _ => ""
       mixHash (mixHash h (mixHash (hash ctorName) (hash (binderNames ty)))) (canon ty)
-    ind.ctors.foldl ctorKey (mixHash (hash ind.numParams) (canon (deSelf ci.type)))
+    ind.ctors.foldl ctorKey (mixHash (hash ind.numParams) (canon ci.type))
   | _ => mixHash (canon ci.type) ((ci.value?.map canon).getD 0)
 
 /-- The skeleton hash of a proof term, and the number of distinct nodes it has.
@@ -226,41 +228,24 @@ private def declRangeRow (name : Name) (mod : Name) (r : DeclarationRanges) : St
     toString d.selectionRangeStartPosLine, toString d.selectionRangeStartPosCharacter,
     toString d.selectionRangeEndPosLine, toString d.selectionRangeEndPosCharacter]
 
-/-- Read each module's `.olean` under `buildDir` — no environment, no imports, no search path — and produce its
-    rows. A module whose `.olean` is missing or unreadable is skipped, not an error. -/
-public def ofModules (modules : Array Name) (buildDir : String := Db.buildDir) : IO Rows := do
-  let mut declInfos := #[]
-  let mut declRanges := #[]
-  let mut deps := #[]
-  let mut imports := #[]
-  let mut envs := #[]
-  let mut direct : NameSet := ∅
-  for mod in modules do
-    let parts ← (oleanParts buildDir mod).filterM fun p => do System.FilePath.pathExists p
-    if parts.isEmpty then
-      throw <| IO.userError s!"{mod}: no olean under {buildDir}, though its .ilean was scanned; run `lake build`"
-    -- A split module's parts share compacted data, so they must be read together; if that fails, the
-    -- main part alone still holds every constant.
-    let datas ←
-      if parts.size == 1 then
-        let part ← readModuleData parts[0]!
-        pure #[part.1]
-      else
-        try
-          let mdps ← readModuleDataParts parts
-          pure (mdps.map (·.1))
-        catch _ =>
-          let part ← readModuleData parts[0]!
-          pure #[part.1]
+private unsafe def ofModuleImpl (mod : Name) (buildDir : String) : IO Rows := do
+  let parts ← (oleanParts buildDir mod).filterM fun p => p.pathExists
+  if parts.isEmpty then
+    throw <| IO.userError s!"{mod}: no olean under {buildDir}, though its .ilean was scanned; run `lake build`"
+  RenameRows.withModuleData parts fun datas => do
+    let mut declInfos := #[]
+    let mut declRanges := #[]
+    let mut deps := #[]
+    let mut imports := #[]
     -- The header the module was compiled with, already in hand: it is what decides whether one
     -- declaration can even SEE another, which no dependency edge answers — `dep` records what a
     -- module used, and a module can see far more than it used.
     -- One edge per imported module: `public import X` with `import all X` is two header entries
     -- for one edge, and the table's key refuses the second.
-    for dst in (datas[0]!.imports.map (·.module)).toList.eraseDups do
+    let direct := (datas[0]!.imports.map (·.module)).toList.eraseDups.toArray
+    for dst in direct do
       imports := imports.push s!"{toString mod}{Db.fieldSep}{toString dst}"
-      direct := direct.insert dst
-    envs := envs ++ RenameRows.envRows mod datas
+    let envs := RenameRows.envRows mod datas
     -- A name already seen keeps its first range, as `addDeclarationRanges` does.
     let mut seen : Std.HashSet Name := ∅
     for data in datas do
@@ -309,6 +294,11 @@ public def ofModules (modules : Array Name) (buildDir : String := Db.buildDir) :
         deps := deps.push s!"{name}{Db.fieldSep}{toString dst}{Db.fieldSep}{toString mod}\
           {Db.fieldSep}{if inType.contains dst then "1" else "0"}\
           {Db.fieldSep}{if inValue.contains dst then "1" else "0"}"
-  return { declInfos, declRanges, deps, imports, envs, direct := direct.toArray }
+    return { declInfos, declRanges, deps, imports, envs, direct := direct.map RenameRows.nameCell }
+
+/-- Read the module's `.olean` parts without importing its dependencies. All rows own their text,
+    so the parts can be freed before the caller moves on to the next module. -/
+@[implemented_by ofModuleImpl]
+public opaque ofModule (mod : Name) (buildDir : String) : IO Rows
 
 end LeanRefactor.OleanRows

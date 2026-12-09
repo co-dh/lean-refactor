@@ -240,9 +240,9 @@ private def rebuildMixed (stale : Array Module) : IO Bool := do
     through imports, read once per `.olean` key (`RenameRows.foreignKey`, which includes the schema version, so a reader change re-reads): the modules the key of
     `rn_foreign` still matches are followed through their stored `rn_closure` rows and not read.
     The project is the stored `module` rows and `stale`; the SQL deletes what a re-read replaces.
-    Returns `(rn_env, rn_closure, rn_foreign, delete SQL)`. -/
-private def foreignRows (dbPath : String) (stale : Array String) (direct : Array Name) :
-    IO (Array String × Array String × Array String × String) := do
+    Stage rows a module at a time and return the delete SQL. -/
+private def stageForeignRows (dbPath : String) (stale : Array String) (direct : Array Name)
+    (stage : String → Array String → IO Unit) : IO String := do
   initSearchPath (← findSysroot)
   let pairs (sql a b : String) : IO (Array (String × String)) := do
     let .arr rs ← Db.query dbPath sql | throw <| IO.userError s!"{dbPath}: `{sql}` did not return an array"
@@ -257,9 +257,6 @@ private def foreignRows (dbPath : String) (stale : Array String) (direct : Array
     (fun s (k, _) => s.insert k) (stale.foldl (·.insert ·) {})
   let mut todo := direct
   let mut seen : Std.HashSet String := {}
-  let mut envs := #[]
-  let mut closure := #[]
-  let mut keys := #[]
   let mut del := ""
   repeat
     let some m := todo.back? | break
@@ -273,14 +270,14 @@ private def foreignRows (dbPath : String) (stale : Array String) (direct : Array
       todo := todo ++ (storedDeps.getD ms #[]).map String.toName
     else
       let (e, c, deps) ← RenameRows.readForeign m
-      envs := envs ++ e
-      closure := closure ++ c
-      keys := keys.push (Db.row #[ms, key])
+      stage "rn_env" e
+      stage "rn_closure" c
+      stage "rn_foreign" #[Db.row #[ms, key]]
       let q := Db.escaped ms
       del := del ++ s!"delete from rn_env where module = '{q}';\ndelete from rn_closure where module = '{q}';\n\
         delete from rn_foreign where module = '{q}';\n"
-      todo := todo ++ deps
-  return (envs, closure, keys, del)
+      todo := todo ++ (← deps.mapM fun n => IO.ofExcept (RenameRows.ofNameCell n))
+  return del
 
 /-- Refresh the index at `dbPath` from this package's `Db.buildDir`.
     Returns (modules re-extracted, modules dropped, source-less artefacts skipped).
@@ -304,22 +301,8 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
   let (_, _, removed, orphaned) := cmp
   if stale.isEmpty && removed.isEmpty then
     return (0, 0, orphaned)
-  let mut useSites := #[]
-  for m in stale do
-    let rows ← IleanRows.ofIlean (System.FilePath.mk buildDir / System.FilePath.mk m.relPath)
-    useSites := useSites ++ rows.useSites
-  -- ONE import for the whole stale set: the memory rule of this project is one environment per
-  -- refresh, never one per module.
-  let oleanRows ← if stale.isEmpty then
-      pure { declInfos := #[], declRanges := #[], deps := #[], imports := #[], envs := #[], direct := #[] } else
-    try OleanRows.ofModules (stale.map (·.srcName))
-    catch e => throw <| IO.userError s!"cannot import the modules to index: {e}\n\
-      the build directory holds an artefact whose imports no longer resolve; \
-      rebuild with `lake build`, or delete the stale artefacts under {buildDir}"
   -- Numbering from the largest id ever handed out: a deleted and re-inserted module needs a fresh id.
   let firstId ← (· + 1) <$> Db.queryNat dbPath "select coalesce(max(id), 0) as m from module;" "m"
-  let (foreignEnvs, foreignClosure, foreignKeys, foreignDelete) ←
-    if stale.isEmpty then pure (#[], #[], #[], "") else foreignRows dbPath (stale.map (·.name)) oleanRows.direct
   let moduleRows := stale.mapIdx fun i m =>
     Db.row #[toString (firstId + i), m.name, (me.map (· / m.source |>.toString)).getD m.source, "", ""]
   let self := (← IO.appPath).toString
@@ -327,6 +310,30 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
   let tmpRef ← IO.mkRef (#[] : Array String)
   let mut failed : Array (String × String) := #[]
   try
+    let corePath (table : String) := s!"{dbPath}.{pid}.core.{table}.rows.tmp"
+    let coreTables := #["rn_env", "rn_closure", "rn_foreign", "decl_range", "use_site", "decl_info",
+      "dep", "import_edge", "module"]
+    -- Register the files before writing. Remove leftovers from a previous process with this PID.
+    for table in coreTables do
+      let path := corePath table
+      Db.removeIfPresent path
+      tmpRef.modify (·.push path)
+    let stageCore (table : String) (records : Array String) := Db.appendCsvTmp (corePath table) records
+    let mut direct : Std.HashSet String := ∅
+    for m in stale do
+      let irows ← IleanRows.ofIlean (System.FilePath.mk buildDir / m.relPath)
+      stageCore "use_site" irows.useSites
+      let orows ← OleanRows.ofModule m.srcName buildDir
+      stageCore "rn_env" orows.envs
+      stageCore "decl_range" orows.declRanges
+      stageCore "decl_info" orows.declInfos
+      stageCore "dep" orows.deps
+      stageCore "import_edge" orows.imports
+      direct := orows.direct.foldl (·.insert ·) direct
+    let imports ← direct.toArray.mapM fun n => IO.ofExcept (RenameRows.ofNameCell n)
+    let foreignDelete ← if stale.isEmpty then pure ""
+      else stageForeignRows dbPath (stale.map (·.name)) imports stageCore
+    stageCore "module" moduleRows
     let stage (tag table : String) (records : Array String) : IO String := do
       if records.isEmpty then return ""
       let p := s!"{dbPath}.{pid}.{tag}.{table}.rows.tmp"
@@ -337,17 +344,10 @@ public def refresh (dbPath : String) (packages : Array System.FilePath)
       "delete from syntax_node_in;\n" ++
       "delete from decl_stmt_in;\n" ++
       deletePartitionsSql (stale.map (·.name) ++ removed) ++ foreignDelete
-    for (table, recs) in [
-        ("rn_env", oleanRows.envs ++ foreignEnvs),
-        ("rn_closure", foreignClosure),
-        ("rn_foreign", foreignKeys),
-        ("decl_range", oleanRows.declRanges),
-        ("use_site", useSites),
-        ("decl_info", oleanRows.declInfos),
-        ("dep", oleanRows.deps),
-        ("import_edge", oleanRows.imports),
-        ("module", moduleRows)] do
-      txSql := txSql ++ (← stage "core" table recs)
+    for table in coreTables do
+      let path := corePath table
+      if ← (System.FilePath.mk path).pathExists then
+        txSql := txSql ++ Db.copySql table path
     let size := (← scanJobs) * 8
     unless stale.isEmpty do
       for i in [0:(stale.size + size - 1) / size] do

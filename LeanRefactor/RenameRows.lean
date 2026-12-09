@@ -269,10 +269,34 @@ public def foreignKey (mod : Name) : IO String := do
   let md ← path.metadata
   return s!"v{Db.schemaVersion}:m:{md.byteSize}:{md.modified.sec}.{md.modified.nsec}"
 
-public def readForeign (mod : Name) : IO (Array String × Array String × Array Name) := do
-  let (d, _) ← readModuleData (← findOLean mod)
-  let deps := (d.imports.map (·.module)).toList.eraseDups.toArray
-  return (envRows mod #[d], deps.map fun dep => Db.row #[toString mod, toString dep], deps)
+/-- Read a module's compacted parts together. If a supplementary part fails, use only the main
+    part, as with an ordinary unsplit module. The callback must return owned data and leave no
+    live references to the module data. The parts may point into earlier parts. -/
+public unsafe def withModuleData {α : Type} (parts : Array System.FilePath)
+    (read : Array ModuleData → IO α) : IO α := do
+  let regions ← IO.mkRef (#[] : Array CompactedRegion)
+  try
+    let mut data := #[]
+    for path in parts do
+      let part ← try
+        some <$> CompactedRegion.read (α := ModuleData) path (← regions.get)
+      catch e =>
+        if data.isEmpty then throw e else pure none
+      let some (d, region) := part | break
+      regions.modify (·.push region)
+      data := data.push d
+    read (if data.size == parts.size then data else data.extract 0 1)
+  finally
+    (← regions.get).reverse.forM CompactedRegion.free
+
+private unsafe def readForeignImpl (mod : Name) : IO (Array String × Array String × Array String) := do
+  withModuleData #[← findOLean mod] fun ds => do
+    let deps := (ds[0]!.imports.map (·.module)).toList.eraseDups.toArray
+    return (envRows mod ds, deps.map fun dep => Db.row #[toString mod, toString dep], deps.map nameCell)
+
+/-- The imports are serialized names so no value in the result refers into the `.olean`. -/
+@[implemented_by readForeignImpl]
+public opaque readForeign (mod : Name) : IO (Array String × Array String × Array String)
 
 /-! ## The oracle of `test-rename-rows.sh` -/
 

@@ -5985,8 +5985,8 @@ def main (args : List String) : IO UInt32 := do
     | .error message, _ | _, .error message => IO.eprintln message; return 2
   match args with
   | [] | ["--help"] | ["-h"] => IO.println usage; return 0
-  -- The refresh imports every stale module, and `Index.run` reaches it without going through
-  -- `refreshedIndex?`, so the split-part guard has to be repeated here.
+  -- `Index.run` reaches the refresh without going through `refreshedIndex?`, so repeat the
+  -- split-part guard here.
   | ["index"] => return ← if ← staleSplitParts then pure 1 else Index.run false lakeArgs builtIn
   | ["index", "--full"] => return ← if ← staleSplitParts then pure 1 else Index.run true lakeArgs builtIn
   | ["stale"] => return ← Index.staleReport builtIn

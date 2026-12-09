@@ -1125,6 +1125,11 @@ private def csvRecord (r : String) : String :=
 public def writeCsvTmp (path : String) (records : Array String) : IO Unit :=
   IO.FS.writeFile path (String.intercalate "\n" (records.map csvRecord).toList ++ "\n")
 
+public def appendCsvTmp (path : String) (records : Array String) : IO Unit := do
+  unless records.isEmpty do
+    IO.FS.withFile path .append fun out =>
+      records.forM fun record => out.putStrLn (csvRecord record)
+
 public def copySql (table csvPath : String) : String :=
   -- Literal `fieldSep` char: DuckDB single-quoted strings do not expand `\x1f`.
   s!"copy {table} from '{escaped csvPath}' (format csv, header false, delim '{fieldSep}', quote '\"', escape '\"', nullstr '\\N', allow_quoted_nulls false, auto_detect false);\n"
