@@ -111,7 +111,10 @@ private def withLockPath (lockPath : String) (act : IO α) : IO α := do
     IO.FS.createDirAll dir
   let _ ← IO.FS.Handle.mk lockPath .append
   let h ← IO.FS.Handle.mk lockPath .readWrite
-  h.lock
+  -- a blocked lock otherwise reads as a hang: `serve --stop` waited out a whole `index` run in silence (QUACK-OOM)
+  unless ← h.tryLock do
+    IO.eprintln s!"waiting for {lockPath}, held by {(← IO.FS.readFile lockPath).trimAscii} (an `index` run holds it to its end)"
+    h.lock
   heldLocks.modify (·.insert lockPath)
   try
     h.rewind
@@ -278,7 +281,7 @@ private def noProxy : Array (String × Option String) :=
 private def hasSubstr (s sub : String) : Bool :=
   (s.splitOn sub).length > 1
 
-private inductive DuckErrKind | transient | connOrAuth | openDb | metaUnreadable | locked
+private inductive DuckErrKind | transient | connOrAuth | openDb | metaUnreadable | locked | oom
   deriving BEq
 
 private structure DuckError where
@@ -346,6 +349,7 @@ private def classifyDuckError (kind : DuckErrKind) (e : DuckError) : Bool :=
     (e.exceptionType == "IO" || e.exceptionType == "Invalid Input" || e.exceptionType == "HTTP") &&
       msgMatches .connOrAuth e.exceptionMessage
   | .locked => e.exceptionType == "IO" && msgMatches .locked e.exceptionMessage
+  | .oom => e.exceptionType == "Out of Memory"
   | .transient =>
     (e.exceptionType == "TransactionContext" || e.exceptionType == "Invalid" ||
      e.exceptionType == "IO" || e.exceptionType == "HTTP") &&
@@ -668,6 +672,20 @@ private def readIfPresent (path : String) : IO String :=
 /-- Every client writes `<db>.quack.used` before a query; the watchdog reads its mtime. -/
 public def usedPath (dbPath : String) : String := dbPath ++ ".quack.used"
 
+/-- The server's address-space limit and `memory_limit`, written at its start on the host (a sandboxed client cannot
+    see its pid), read when it reports out of memory. -/
+def limitsPath (dbPath : String) : String := dbPath ++ ".quack.limits"
+
+/-- DuckDB `memory_limit` of a server: half of physical RAM, from `getconf`.  Its default (80 %) leaves too little
+    for the Lean builds beside it; the measured peak of the rel server was 7.4 GB of 31 GB. -/
+private def serverMemLimitMB : IO Nat := do
+  let conf (k : String) : IO Nat := do
+    let o ← IO.Process.output { cmd := "getconf", args := #[k] }
+    let some n := o.stdout.trimAscii.toString.toNat?
+      | throw <| IO.userError s!"getconf {k} failed (exit {o.exitCode}): {o.stdout.trimAscii} {o.stderr.trimAscii}"
+    pure n
+  return (← conf "_PHYS_PAGES") * (← conf "PAGE_SIZE") / 2 / 1048576
+
 /-- A server idle this long is stopped: each holds ~250 MB of buffer pool (measured on rel), one per worktree. -/
 def serverIdleSecs : Nat := 1800
 
@@ -680,7 +698,7 @@ private def spawnWatchdog (dbPath : String) (srvPid : UInt32) : IO Unit := do
     "setsid sh -c '\n\
      while sleep \"$5\"; do\n\
        [ -d \"/proc/$2\" ] || exit 0\n\
-       if [ ! -e \"$3\" ]; then kill \"$2\"; rm -f \"$3.quack\" \"$3.quack.used\"; exit 0; fi\n\
+       if [ ! -e \"$3\" ]; then kill \"$2\"; rm -f \"$3.quack\" \"$3.quack.used\" \"$3.quack.limits\"; exit 0; fi\n\
        [ \"$(head -1 \"$3.quack\" | cut -d\" \" -f3)\" = \"$2\" ] || exit 0\n\
        [ $(( $(date +%s) - $(stat -c %Y \"$3.quack.used\") )) -lt \"$4\" ] && continue\n\
        exec \"$1\" serve --stop \"$3\"\n\
@@ -703,19 +721,24 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
   removeIfPresent fifo
   removeIfPresent uriFile
   removeIfPresent errLog
+  let memMB ← serverMemLimitMB
   writeSecretFile initSql
-    s!"LOAD httpfs;\nLOAD quack;\nCOPY (SELECT listen_uri FROM quack_serve('quack:localhost:0', token = '{escaped token}')) TO '{escaped uriFile}' (HEADER false);\n"
+    s!"SET memory_limit = '{memMB}MB';\nLOAD httpfs;\nLOAD quack;\nCOPY (SELECT listen_uri FROM quack_serve('quack:localhost:0', token = '{escaped token}')) TO '{escaped uriFile}' (HEADER false);\n"
   let mkOut ← IO.Process.output { cmd := "mkfifo", args := #["-m", "600", fifo] }
   unless mkOut.exitCode == 0 do
     removeIfPresent initSql
     throw <| IO.userError s!"mkfifo -m 600 {fifo} failed (exit {mkOut.exitCode}): {mkOut.stderr}"
   -- Close inherited lock/cap fds > 2 in bash (`sh`/dash errors on multi-digit fds) before `exec duckdb`.
+  -- The server outlives its caller, so it drops the caller's soft rlimits: under `cap` it kept a 12 GiB address-space
+  -- limit for life and failed every allocation at 150 MB resident (QUACK-OOM); `memory_limit` bounds it instead.
   let spawnScript :=
     "setsid bash -c '\n\
      for f in /proc/$$/fd/*; do\n\
        fd=${f##*/}\n\
        if [ \"$fd\" -gt 2 ] 2>/dev/null; then eval \"exec ${fd}>&-\" 2>/dev/null || true; fi\n\
      done\n\
+     { ulimit -S -v \"$(ulimit -H -v)\" && ulimit -S -d \"$(ulimit -H -d)\"; } 2>\"$5\" || exit 1\n\
+     unset CAP_MEM_MB\n\
      exec \"$1\" -agent -json -init \"$2\" \"$3\" <>\"$4\" >/dev/null 2>\"$5\"\n\
      ' _ \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" >/dev/null 2>&1 </dev/null &\n\
      echo $!"
@@ -741,6 +764,11 @@ private def startServerOnce (dbPath : String) : IO (Except String ServerInfo) :=
       if let some port := port? then
         let info : ServerInfo := { port, token, pid := srvPid }
         if (← pingServer dbPath info).isNone then
+          let pl ← IO.Process.output { cmd := "prlimit", args := #["--pid", toString srvPid, "--as", "--raw", "--noheadings", "-o", "SOFT,HARD"] }
+          unless pl.exitCode == 0 do
+            killPid srvPid
+            throw <| IO.userError s!"prlimit --pid {srvPid} --as failed (exit {pl.exitCode}): {pl.stdout.trimAscii} {pl.stderr.trimAscii}"
+          IO.FS.writeFile (limitsPath dbPath) s!"address-space limit (soft hard) {pl.stdout.trimAscii}, memory_limit {memMB} MB\n"
           writeSecretFile (quackPath dbPath) s!"{info.port} {info.token} {info.pid}\n{dbPath}\n"
           IO.FS.writeFile (usedPath dbPath) ""
           spawnWatchdog dbPath srvPid
@@ -874,6 +902,7 @@ public def stopServer (dbPath : String) : IO Unit := do
     removeIfPresent (quackPath dbPath)
     removeIfPresent (dbPath ++ ".quack.err")
     removeIfPresent (usedPath dbPath)
+    removeIfPresent (limitsPath dbPath)
 
 private def runClientRaw (dbPath : String) (info : ServerInfo) (sql : String)
     (retryTransient : Bool) : IO (Except (String × Option DuckError) String) := do
@@ -913,6 +942,10 @@ private def runQuackRaw (dbPath : String) (sql : String) (retryTransient : Bool)
       serverCache.modify (·.erase dbPath)
       let fresh ← ensureServer dbPath
       runClientRaw dbPath fresh sql retryTransient
+    else if derr?.any (classifyDuckError .oom) then
+      let lim := (← readIfPresent (limitsPath dbPath)).trimAscii.toString
+      let lim := if lim.isEmpty then s!"its limits are unknown ({limitsPath dbPath} is missing: started by a lean-refactor before QUACK-OOM)" else lim
+      return .error (s!"{msg}\nThe Quack server of {dbPath} (pid {info.pid}) ran out of memory; {lim}. Restart it on the host (outside the sandbox): lean-refactor serve --stop {dbPath} (it waits for a running `index`); the next query starts a fresh one", derr?)
     else
       return .error (msg, derr?)
 
