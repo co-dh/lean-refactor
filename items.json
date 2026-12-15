@@ -175,5 +175,15 @@
     "content": "Measured after TOOL-ONECLIENT-2 on rel (`collapse Rel.Core.Rel.ext funext`, 56 files, /data/tmp/oc2/after.*): wall 87.5 s at 119% CPU with 12 scan workers, sys 62.8 s > user 41.3 s, 30.9M voluntary context switches. Most of the wall is waiting and syscalls, never profiled. Profile the whole process tree with `perf record -g` and remove the cause. Decided 2026-12-07 (fable, from these figures): the serial prefetch stays; a pipelined prefetch is worth at most ~10 s and is reconsidered only if the profile shows children waiting on it.",
     "deps": [],
     "sha": ""
+  },
+  {
+    "id": "QUACK-OOM",
+    "mark": "✓",
+    "name": "Quack server inherited a capped run's address-space limit for life",
+    "what": "按需启动的 Quack server 不再继承调用者的 rlimit：cap 只设 soft limit，spawn 把 soft 抬回 hard，并显式设 memory_limit；OOM 报错写明 server pid、limit 和重启命令。",
+    "content": "The rel server (pid 797526) died with 'Out of Memory: Failed to allocate block of 16384 bytes' at 150 MB resident: it was started on demand under `cap` (`ulimit -v`, soft = hard = 12 GiB), VmSize sat at the limit (VmHWM 7.4 GB, 124 threads), and DuckDB's memory_limit (80% of RAM) knew nothing of it. Fix: cap sets only the soft limit (cc-guard); the spawn raises soft -v/-d to hard and unsets CAP_MEM_MB; memory_limit = half of physical RAM; <db>.quack.limits records both, and an OOM client error prints them with the pid and `serve --stop`. `serve --stop` hung because it takes <db>.lock, which `index` holds to its end; a blocked lock now prints its holder.",
+    "note": "Lesson: a detached daemon inherits every rlimit of whatever process first spawns it; a daemon started on demand must reset the limits it can (soft to hard), and a wrapper that caps a job must set only soft limits so its leftovers can lift them. Verified: a server started under CAP_MEM_MB=4096 shows AS unlimited/unlimited.",
+    "deps": [],
+    "sha": "f5500a5"
   }
 ]
