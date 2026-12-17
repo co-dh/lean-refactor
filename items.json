@@ -185,5 +185,15 @@
     "note": "Lesson: a detached daemon inherits every rlimit of whatever process first spawns it; a daemon started on demand must reset the limits it can (soft to hard), and a wrapper that caps a job must set only soft limits so its leftovers can lift them. Verified: a server started under CAP_MEM_MB=4096 shows AS unlimited/unlimited.",
     "deps": [],
     "sha": "f5500a5"
+  },
+  {
+    "id": "LR-RENAME",
+    "mark": "✓",
+    "name": "rename stops on an identifier whose text is no name; --uses-only reverts every file after a hand move",
+    "what": "rename 读索引重建语法树时，标识符的名字取自 rn_site 行（解析器自己的 getId），不再从源文本解码，所以 rel 程序文法的 `L⁺` 这类标识符不再让整个 rename 失败；--uses-only 在 import 的构建里没有目标名（声明已手工移走、尚未构建）时，不再逐文件按旧 .olean 回退，而由改动模块的构建检查；被编辑过的文件按当前文本 elaborate，不读过期的行。",
+    "content": "GEN-C7 renaming Rel.Lang.listRelator → Rel.Core.listRelator: (1) staging Rel/Programs/ListFix.lean failed with `syntax_node: the identifier … reads L⁺, which is no name`: SiteIndex.rebuild decoded every ident's name from its source text, but rel's relIdent parser keeps superscripts in the name (`.str q \"L⁺\"`). (2) after moving the declaration by hand, `rename --uses-only --apply` restored every file with `Unknown identifier`: renameReferences checked each edited file against its imports' .oleans, built before the move; and the moved-to file, edited since its build, was read from stale rows (`the index rows of … are not for this file's text`) although the freshness step says an edited file is elaborated.",
+    "note": "Lesson: a syntax leaf's text is not its value when the parser is user-extensible; read the value the parser produced (the index already stored it per site). A per-file check against built artefacts says nothing when the edit's target exists only in sources not built since; the check that reads the sources is the build.",
+    "deps": [],
+    "sha": ""
   }
 ]

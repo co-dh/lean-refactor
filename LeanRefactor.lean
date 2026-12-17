@@ -725,21 +725,27 @@ private def elaborateFile (path : String) : IO (String × FileMap × Array Synta
         throw <| IO.userError s!"{path}: imports failed to elaborate"
   pure (source, ctx.fileMap, frontend.commands, frontend.commandState.env)
 
-/-- Re-elaborate a whole file (imports included) from candidate `source` text.  Every refusal prints
-    its cause on stderr, naming the file: a bare "does not elaborate" hides which message decided. -/
-private def fileElaboratesCleanly (path source : String) : IO Bool := do
+/-- The environment the imports of candidate `source` text build from their `.olean`s; `none` once the
+    header does not parse or an import does not load, each message printed on stderr naming the file. -/
+private def importsEnv? (path source : String) : IO (Option Environment) := do
   claimElaboration path
   -- not left to an earlier `scanFile`: a rename staged from the index rows elaborates nothing before this
   initSearchPath (← findSysroot) (← targetSearchPath)
   let ctx := Parser.mkInputContext source path
   let (header, _, messages) ← Parser.parseHeader ctx
-  let report (what : String) (log : MessageLog) : IO Bool := do
+  let report (what : String) (log : MessageLog) : IO (Option Environment) := do
     for m in log.toList.filter (·.severity == .error) do IO.eprintln s!"{path}: {what}: {← m.toString}"
-    return false
+    return none
   if messages.hasErrors then return ← report "header does not parse" messages
   let moduleName := (← moduleNameOf? path).toOption.getD path
   let (env, messages, _) ← Elaborate.headerEnv path header messages ctx (parseName moduleName)
   if messages.hasErrors then return ← report "imports do not load" messages
+  return some env
+
+/-- Re-elaborate a whole file (imports included) from candidate `source` text.  Every refusal prints
+    its cause on stderr, naming the file: a bare "does not elaborate" hides which message decided. -/
+private def fileElaboratesCleanly (path source : String) : IO Bool := do
+  let some env ← importsEnv? path source | return false
   let errors ← elaborationErrors env path source
   for (_, e) in errors do IO.eprintln s!"{path}: {e}"
   return errors.isEmpty
@@ -1404,6 +1410,39 @@ initialize elaborateSites : IO.Ref Bool ← IO.mkRef false
 
 private def namePair (r : Rename) : Name × Name := (parseName r.declName, parseName r.replacement)
 
+/-- The freshness guard.  A source file EDITED BUT NOT REBUILT has an unchanged `.ilean` whose
+    recorded positions have moved, so the index would point at stale text.  A file may use the
+    index only when its build artefacts were made FROM THE SOURCE AS IT IS NOW: Lake's
+    `<Module>.trace` records the hash of the source it compiled (a top-level input keyed by the
+    source path) and the `.ilean` it produced (`outputs.i`); the source is re-hashed with Lake's own
+    function and the `.ilean` on disk must be that output.  Not file times: Lake's artifact cache
+    restores an `.ilean` with the time it was first produced, so a module rebuilt correctly after a
+    checkout read as older than its source.  The trace names the checkout that BUILT it, which a
+    copied `.lake` does not share, so the key is matched by its trailing path components.  Any
+    missing or unreadable piece fails the guard, and a failed guard only means elaborating the file.
+    `dir` is the package root `path` (relative to it) belongs to: `Index.freshen` checks every package
+    of the repository from wherever it runs. -/
+private def builtIn (dir : System.FilePath) (moduleName path : String) : IO Bool := do
+  let base := dir / Db.buildDir / System.FilePath.mk (moduleName.replace "." "/")
+  try
+    let .ok trace := Json.parse (← IO.FS.readFile (base.addExtension "trace")) | return false
+    let .ok (inputs : Array Json) := trace.getObjValAs? (Array Json) "inputs" | return false
+    let source := (System.FilePath.mk path).components
+    let recorded? := inputs.findSome? fun entry => do
+      let key ← (entry.getArrVal? 0 >>= (·.getStr?)).toOption
+      let parts := (System.FilePath.mk key).components
+      if parts.drop (parts.length - source.length) == source then (entry.getArrVal? 1 >>= (·.getStr?)).toOption
+      else none
+    let some recorded := recorded? | return false
+    let .ok ilean := trace.getObjVal? "outputs" >>= (·.getObjValAs? String "i") | return false
+    let onDisk := (← IO.FS.readFile (base.addExtension "ilean.hash")).trimAscii.toString
+    return (← Lake.computeTextFileHash (dir / path)).hex == recorded && (System.FilePath.mk ilean).fileStem == some onDisk
+  catch _ => return false
+
+private def builtFromSource (path : String) : IO Bool := do
+  let .ok moduleName := ← moduleNameOf? path | return false
+  builtIn "." moduleName path
+
 /-- The same `ScannedFile`, read from the index rows instead of elaborated: the `.ilean` for the
     references, `SiteIndex.load` for the rest.  `LEAN_REFACTOR_FORCE_ELAB` selects the elaborating
     `scanFile`, which is the oracle the tests compare this against and no fallback: a site the rows
@@ -1417,6 +1456,9 @@ private def scanFileFor (path moduleName : String) (renames : Array (Name × Nam
       else s!"{moduleName} did not build, so the index has no rows for it; fix its errors, build it (`lake build {moduleName}`), run `lean-refactor index`"
     IO.eprintln s!"{path}: no {ileanPath moduleName}: {why}"
     return .error 1
+  -- An edited file's rows are for the text it was built from, so the text as it is now is elaborated, as
+  -- the freshness step promised (a declaration moved into it by hand, which a `--uses-only` then follows).
+  unless ← builtIn "." moduleName path do return ← scanFile path moduleName
   -- A child per file answers from the rows its parent read (`prefetchScans`), not a client of its own.
   let query ← match ← Elaborate.preparedPath? path "rows.json" with
     | some file =>
@@ -1428,7 +1470,8 @@ private def scanFileFor (path moduleName : String) (renames : Array (Name × Nam
   let ilean := (← Ilean.load (ileanPath moduleName)).references
   match ← SiteIndex.load query path moduleName source ilean renames
       (allCommands := !(namespaceMoves (renames.toList)).isEmpty) with
-  | .error e => IO.eprintln e; return .error 1
+  -- The rows are a cache of what elaboration answers, so a file they cannot rebuild is elaborated.
+  | .error e => IO.eprintln s!"{e}; elaborating {path} instead"; scanFile path moduleName
   | .ok s => return .ok { source, fileMap := s.fileMap, commands := s.commands, references := ilean,
                           trees := s.trees, env := s.env, unrecorded := s.unrecorded, patterns := s.patterns,
                           shadowed := s.shadowed, isToken := s.isToken }
@@ -1444,6 +1487,7 @@ private def prefetchScans (paths : Array String) (renames : Array (Name × Name)
   for path in paths do
     let .ok moduleName ← moduleNameOf? path | continue
     unless ← System.FilePath.pathExists (ileanPath moduleName) do continue
+    unless ← builtIn "." moduleName path do continue
     let some file ← Elaborate.preparedPath? path "rows.json"
       | throw <| IO.userError s!"{path}: prefetchScans runs outside the `withSetups` that hands its rows to the child"
     let seen ← IO.mkRef #[]
@@ -1665,10 +1709,24 @@ private def renameReferences (path moduleName : String) (renames : Array Rename)
     unless apply do IO.println "preview only; pass --apply to write"; return failed
     let updated := applyEdits scan.source (independentEdits edits).1
     IO.FS.writeFile path updated
-    unless ← fileElaboratesCleanly path updated do
+    let restore (why : String) : IO UInt32 := do
       IO.FS.writeFile path scan.source
-      IO.eprintln s!"{path}: renaming {renameList renames} does not elaborate; restored"
+      IO.eprintln s!"{path}: renaming {renameList renames} {why}; restored"
       return 1
+    let some env ← importsEnv? path updated | restore "does not load its imports"
+    -- The check elaborates against the imports' builds.  A target they do not declare (its declaration
+    -- moved in a source not built since) fails it whatever the edit, so the build of the changed modules,
+    -- which builds that source first (`forkPerFile`'s `buildChanged`), is this file's check instead.
+    let absent := renames.filterMap fun r =>
+      let n := parseName r.replacement
+      if env.contains n || env.contains (mkPrivateName env n) then none else some n
+    if absent.isEmpty then
+      let errors ← elaborationErrors env path updated
+      for (_, e) in errors do IO.eprintln s!"{path}: {e}"
+      unless errors.isEmpty do return ← restore "does not elaborate"
+    else
+      IO.println s!"{path}: the imports' builds do not declare {", ".intercalate (absent.toList.map (s!"`{·}`"))}; \
+        the build of the changed modules checks this file"
     IO.println s!"applied {edits.size} rename(s) to {path}"
     return failed
 
@@ -1805,39 +1863,6 @@ private def forkPerFile (pattern : String) (childArgs : String → Array String)
     let before ← if apply then selected.mapM fun (p : String) => return (p, ← IO.FS.readFile p) else pure #[]
     let status ← reportOutputs (← mapFilesParallel (← scanJobs) selected fun path => spawnSelf (childArgs path))
     return max status (← buildChanged before)
-
-/-- The freshness guard.  A source file EDITED BUT NOT REBUILT has an unchanged `.ilean` whose
-    recorded positions have moved, so the index would point at stale text.  A file may use the
-    index only when its build artefacts were made FROM THE SOURCE AS IT IS NOW: Lake's
-    `<Module>.trace` records the hash of the source it compiled (a top-level input keyed by the
-    source path) and the `.ilean` it produced (`outputs.i`); the source is re-hashed with Lake's own
-    function and the `.ilean` on disk must be that output.  Not file times: Lake's artifact cache
-    restores an `.ilean` with the time it was first produced, so a module rebuilt correctly after a
-    checkout read as older than its source.  The trace names the checkout that BUILT it, which a
-    copied `.lake` does not share, so the key is matched by its trailing path components.  Any
-    missing or unreadable piece fails the guard, and a failed guard only means elaborating the file.
-    `dir` is the package root `path` (relative to it) belongs to: `Index.freshen` checks every package
-    of the repository from wherever it runs. -/
-private def builtIn (dir : System.FilePath) (moduleName path : String) : IO Bool := do
-  let base := dir / Db.buildDir / System.FilePath.mk (moduleName.replace "." "/")
-  try
-    let .ok trace := Json.parse (← IO.FS.readFile (base.addExtension "trace")) | return false
-    let .ok (inputs : Array Json) := trace.getObjValAs? (Array Json) "inputs" | return false
-    let source := (System.FilePath.mk path).components
-    let recorded? := inputs.findSome? fun entry => do
-      let key ← (entry.getArrVal? 0 >>= (·.getStr?)).toOption
-      let parts := (System.FilePath.mk key).components
-      if parts.drop (parts.length - source.length) == source then (entry.getArrVal? 1 >>= (·.getStr?)).toOption
-      else none
-    let some recorded := recorded? | return false
-    let .ok ilean := trace.getObjVal? "outputs" >>= (·.getObjValAs? String "i") | return false
-    let onDisk := (← IO.FS.readFile (base.addExtension "ilean.hash")).trimAscii.toString
-    return (← Lake.computeTextFileHash (dir / path)).hex == recorded && (System.FilePath.mk ilean).fileStem == some onDisk
-  catch _ => return false
-
-private def builtFromSource (path : String) : IO Bool := do
-  let .ok moduleName := ← moduleNameOf? path | return false
-  builtIn "." moduleName path
 
 /-- Refresh the target repository's index and return its database path.  `none` only when the
     repository has no build directory, so there is no index to refresh (the callers elaborate per file);
@@ -5075,7 +5100,8 @@ private def renameAll (selector? : Option String) (renames : Array Rename)
   | .decl _ =>
       let pattern := selector?.getD wholeRepository
       -- `--uses-only` leaves the binding site alone, so each file still elaborates on its own and
-      -- the cheap per-file path applies.  A real rename moves the binding site too, which no
+      -- the cheap per-file path applies; where the imports' builds lack the target (moved in a source
+      -- not built since), the build of the changed modules is the check (`renameReferences`).  A real rename moves the binding site too, which no
       -- ordering of per-file edits keeps valid, so it stages every file and builds once.
       if usesOnly then renameGlob dbPath? pattern renames apply inPattern?
       else renameDeclGlob dbPath? pattern renames apply

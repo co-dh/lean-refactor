@@ -1,0 +1,40 @@
+cap: profile in /data/tmp/perf/lake-1216-203325-1065845.data
+cap: peak RSS 1583 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lake build -q Fix)
+rename declaration: `Nat.dbl` to `Nat.twice`
+staging 2 of 3 file(s) matching `**.lean`: 2 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+Fix/Base.lean:9: "Nat.dbl" -> "Nat.twice"
+Fix/Base.lean:5: "dbl" -> "twice"
+Fix/Use.lean:6: "Nat.dbl" -> "Nat.twice"
+Fix/Use.lean:9: "dbl" -> "twice"
+Fix/Use.lean:9: "dbl" -> "twice"
+Fix/Use.lean:12: "dbl" -> "twice"
+Fix/Use.lean:13: "d2" -> "Nat.twice"
+Fix/Use.lean:16: "dbl" -> "twice"
+Fix/Use.lean:17: "dbl" -> "Nat.twice"
+preview only; pass --apply to write
+cap: profile in /data/tmp/perf/lake-1216-203338-1093828.data
+cap: peak RSS 121 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1216-203338-1093818.data
+rename declaration: `Nat.dbl` to `Nat.twice`
+staging 2 of 3 file(s) matching `**.lean`: 2 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+staged 2 file(s) on 12 worker(s) in 140 ms
+Fix/Base.lean:9: "Nat.dbl" -> "Nat.twice"
+Fix/Base.lean:5: "dbl" -> "twice"
+Fix/Use.lean:6: "Nat.dbl" -> "Nat.twice"
+Fix/Use.lean:9: "dbl" -> "twice"
+Fix/Use.lean:9: "dbl" -> "twice"
+Fix/Use.lean:12: "dbl" -> "twice"
+Fix/Use.lean:13: "d2" -> "Nat.twice"
+Fix/Use.lean:16: "dbl" -> "twice"
+Fix/Use.lean:17: "dbl" -> "Nat.twice"
+✔ [4/8] Built Fix.Base (529ms)
+✔ [6/8] Built Fix.Use (491ms)
+Build completed successfully (8 jobs).
+cap: profile in /data/tmp/perf/lake-1216-203338-1094830.data
+cap: peak RSS 1585 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /data/tmp/lr-fix/tmp/test-rename-notation.6070K4/Fix/Use.lean -o /data/tmp/lr-fix/tmp/test-rename-notation.6070K4/.lake/build/lib/lean/Fix/Use.olean -i /data/tmp/lr-fix/tmp/test-rename-notation.6070K4/.lake/build/lib/lean/Fix/Use.ilean -c /data/tmp/lr-fix/tmp/test-rename-notation.6070K4/.lake/build/ir/Fix/Use.c --setup /data/tmp/lr-fix/tmp/test-rename-notation.6070K4/.lake/build/ir/Fix/Use.setup.json --json)
+.: index refreshed: 2 module(s) re-extracted, 0 dropped
+repository build in 2130 ms
+renamed `Nat.dbl` to `Nat.twice`: 2 file(s); build passed
+index refreshed for the rebuilt modules in 1191 ms
+cap: peak RSS 1585 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /data/tmp/lr-fix/tmp/test-rename-notation.6070K4/Fix/Base.lean -o /data/tmp/lr-fix/tmp/test-rename-notation.6070K4/.lake/build/lib/lean/Fix/Base.olean -i /data/tmp/lr-fix/tmp/test-rename-notation.6070K4/.lake/build/lib/lean/Fix/Base.ilean -c /data/tmp/lr-fix/tmp/test-rename-notation.6070K4/.lake/build/ir/Fix/Base.c --setup /data/tmp/lr-fix/tmp/test-rename-notation.6070K4/.lake/build/ir/Fix/Base.setup.json --json)
+test-rename-notation: PASS

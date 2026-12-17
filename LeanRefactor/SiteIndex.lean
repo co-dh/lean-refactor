@@ -73,9 +73,12 @@ private def decoded {α : Type} (path tag : String) (rows : Std.HashMap String (
     | none => throw <| IO.userError s!"{path}: a `{tag}` row does not decode: {j.compress}"
 
 /-- A rebuilt syntax tree: every leaf carries the positions of the original, so `getRange?`, `getPos?`
-    and `getTailPos?` of any node read as they did.  An identifier's name is decoded from its source
-    text by Lean's own name-literal reader, an atom's text is its source slice. -/
-private partial def rebuild (source : String) (nodes : Std.HashMap Nat SyntaxRows.Node)
+    and `getTailPos?` of any node read as they did.  An identifier's name is the one its `rn_site` row
+    recorded (`named`, by range): the parser's own `getId`, which a custom identifier parser may spell
+    with text no name literal reads (a DSL's `L⁺`).  Only an identifier with no row, one in a key slot
+    (`referenceIdents`), is decoded from its text by Lean's name-literal reader; an atom's text is its
+    source slice. -/
+private partial def rebuild (source : String) (named : Std.HashMap (Nat × Nat) Name) (nodes : Std.HashMap Nat SyntaxRows.Node)
     (kids : Std.HashMap Nat (Array Nat)) (i : Nat) : Except String Syntax := do
   let some n := nodes[i]? | throw s!"syntax_node: no node {i}"
   let info : SourceInfo :=
@@ -88,10 +91,10 @@ private partial def rebuild (source : String) (nodes : Std.HashMap Nat SyntaxRow
   | "ident" =>
     -- an ident with no source text is a `hygieneInfo` marker: no spelling, nothing resolves it
     if text.isEmpty then return .ident info text.toRawSubstring .anonymous []
-    let some name := Syntax.decodeNameLit ("`" ++ text)
-      | throw s!"syntax_node: the identifier at {n.b0}-{n.b1} reads `{text}`, which is no name"
+    let some name := named[(n.b0, n.b1)]? <|> Syntax.decodeNameLit ("`" ++ text)
+      | throw s!"syntax_node: the identifier at {n.b0}-{n.b1} reads `{text}`, which is no name, and rn_site has no row for it"
     return .ident info text.toRawSubstring name []
-  | k => return .node .none k.toName (← ((kids[i]?).getD #[]).mapM (rebuild source nodes kids ·))
+  | k => return .node .none k.toName (← ((kids[i]?).getD #[]).mapM (rebuild source named nodes kids ·))
 
 private def rangeStx (b0 b1 : Nat) : Syntax := .atom (.original "".toRawSubstring ⟨b0⟩ "".toRawSubstring ⟨b1⟩) ""
 
@@ -234,7 +237,13 @@ public def load (query : String → IO Json) (path moduleName source : String) (
   for n in nodes do
     byId := byId.insert n.id n
     if n.parent ≥ 0 then kids := kids.alter n.parent.toNat fun k => some ((k.getD #[]).push n.id)
-  let commands ← match chosen.mapM fun n => rebuild source byId kids n.id with
+  let mut named : Std.HashMap (Nat × Nat) Name := {}
+  for r in rows do
+    if r.what == "ident" then
+      match RenameRows.ofNameCell r.name with
+      | .ok n => named := named.insert (r.b0, r.b1) n
+      | .error e => return .error s!"{path}:{r.b0}: rn_site name `{r.name}`: {e}"
+  let commands ← match chosen.mapM fun n => rebuild source named byId kids n.id with
     | .ok c => pure c
     | .error e => return .error s!"{path}: {e}"
   -- the identifiers of the namespace slots, for `namespaceEdits`

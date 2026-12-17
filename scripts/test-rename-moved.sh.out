@@ -1,0 +1,50 @@
+cap: profile in /data/tmp/perf/lake-1216-203325-1065870.data
+cap: peak RSS 472 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1216-203326-1066455.data
+cap: peak RSS 113 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1216-203326-1066442.data
+.: index refreshed: 4 module(s) re-extracted, 0 dropped
+rename declaration: `N.inter` to `M.inter`
+✖ [6/9] Building Fix.B (133ms)
+trace: .> LEAN_PATH=/data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/lib/lean /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/Fix/B.lean -o /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/lib/lean/Fix/B.olean -i /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/lib/lean/Fix/B.ilean -c /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/ir/Fix/B.c --setup /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/ir/Fix/B.setup.json --json
+error: Fix/B.lean:3:15: Unknown identifier `M.inter`
+Some required targets logged failures:
+- Fix.B
+cap: profile in /data/tmp/perf/lake-1216-203330-1078332.data
+error: build failed
+cap: peak RSS 460 MB (largest sampled: no process lived through a 1 s sample)
+`lake build Fix.B Fix.C` failed after the edit; restored 2 file(s)
+staging 3 of 4 file(s) matching `**.lean`: 3 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 0 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+Fix/A.lean: no reference to `N.inter` to `M.inter`
+Fix/B.lean:3: "N.inter" -> "M.inter"
+Fix/B.lean: the imports' builds do not declare `M.inter`; the build of the changed modules checks this file
+applied 1 rename(s) to Fix/B.lean
+Fix/C.lean:5: "inter" -> "M.inter"
+Fix/C.lean: the imports' builds do not declare `M.inter`; the build of the changed modules checks this file
+applied 1 rename(s) to Fix/C.lean
+cap: peak RSS 475 MB (largest sampled: duckdb -no-agent -json -bail)
+cap: profile in /data/tmp/perf/lake-1216-203332-1084048.data
+cap: peak RSS 120 MB (largest sampled: no process lived through a 1 s sample)
+cap: profile in /data/tmp/perf/lake-1216-203333-1084031.data
+✖ [2/5] Building Fix.Core
+error: target is out-of-date and needs to be rebuilt
+Some required targets logged failures:
+- Fix.Core
+.: 2 module(s) edited since their last build: Fix.Core Fix.A
+  build them with `lake -d /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM build Fix.Core Fix.A`
+  or, for a module no target builds, drop its rows by deleting its artefacts: `rm /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/lib/lean/Fix/Core.* /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/lib/lean/Fix/A.*`
+the index holds these modules' rows from their last build; each file this command touches is checked against its build, and an edited one is elaborated rather than read from the index
+rename declaration: `N.inter` to `M.inter`
+staging 3 of 4 file(s) matching `**.lean`: 2 the index records a use, declaration, dependency, unrecorded identifier or moved namespace in, 1 by text (not covered by the index: unbuilt, edited since, or no syntax rows)
+Fix/Core.lean: no reference to `N.inter` to `M.inter`
+Fix/B.lean:3: "N.inter" -> "M.inter"
+Fix/B.lean: the imports' builds do not declare `M.inter`; the build of the changed modules checks this file
+applied 1 rename(s) to Fix/B.lean
+Fix/C.lean:5: "inter" -> "M.inter"
+Fix/C.lean: the imports' builds do not declare `M.inter`; the build of the changed modules checks this file
+applied 1 rename(s) to Fix/C.lean
+built the 2 module(s) the edit changed: `lake build Fix.B Fix.C`
+cap: peak RSS 472 MB (largest sampled: /home/dh/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/Fix/C.lean -o /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/lib/lean/Fix/C.olean -i /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/lib/lean/Fix/C.ilean -c /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/ir/Fix/C.c --setup /data/tmp/lr-fix/tmp/test-rename-moved.AKyUTM/.lake/build/ir/Fix/C.setup.json --json)
+cap: profile in /data/tmp/perf/lake-1216-203335-1089518.data
+cap: peak RSS 110 MB (largest sampled: no process lived through a 1 s sample)
+test-rename-moved: PASS
